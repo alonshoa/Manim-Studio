@@ -42,6 +42,7 @@ nav:
       - Movie Sessions: concepts/movie-sessions.md
       - Interactive Authoring: concepts/interactive-authoring.md
   - Workflows:
+      - Experimental Agent Runner: workflows/experimental-agent-runner.md
       - Render A Scene: workflows/render-a-scene.md
       - Render A Beat: workflows/render-a-beat.md
       - Build A Deck: workflows/build-a-deck.md
@@ -80,6 +81,7 @@ nav:
       - Integrity and Export: concepts/research-integrity.md
   - Release Readiness: release-readiness-v0.1.0.md
   - Contributing:
+      - Workflow v2 Agent Runner Design: design/workflow-v2-35-agent-runner-he.md
       - Development: contributing/development.md
       - Documentation: contributing/documentation.md
       - Scene Migration: contributing/scene-migration.md
