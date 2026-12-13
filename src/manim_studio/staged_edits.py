@@ -497,6 +497,7 @@ def _ignore_copy_items(_directory: str, names: list[str]) -> set[str]:
     ignored = {name for name in names if name in COPY_IGNORE}
     if Path(_directory).name == ".manim-studio":
         ignored.add("research")
+        ignored.add("workflow-v2")
     ignored.update(name for name in names if name.endswith(".egg-info"))
     return ignored
 

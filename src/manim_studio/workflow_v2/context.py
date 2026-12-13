@@ -1,0 +1,136 @@
+"""Bounded, deterministic injection; this is not a filesystem isolation boundary."""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from manim_studio.agents.store import digest
+from .artifacts import ApprovalView
+from .contracts import FEEDBACK, ROLE_KIND, WorkflowError, arr, obj, payload_schema, validate
+from .role_skills import binding
+
+ALLOWED = {"director": {"project", "intent"},
+           "designer": {"project", "intent", "style", "design", "scene_task"},
+           "creator": {"project", "intent", "style", "scene_task", "design"}}
+BLOCKED_PARTS = {".git", ".codex", ".manim-studio", ".env", "node_modules", ".venv"}
+
+
+def serialize(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def source_snapshot(root, path, expected_sha256=None):
+    root = Path(root).resolve()
+    relative = Path(path)
+    if relative.is_absolute() or any(p.casefold() in BLOCKED_PARTS or p.startswith(".env") for p in relative.parts):
+        raise WorkflowError("source_forbidden", path)
+    resolved = (root / relative).resolve()
+    if not resolved.is_relative_to(root) or not resolved.is_file():
+        raise WorkflowError("source_forbidden", f"Not a file inside project: {path}")
+    if any(p.casefold() in BLOCKED_PARTS or p.startswith(".env") for p in resolved.relative_to(root).parts):
+        raise WorkflowError("source_forbidden", "Resolved source is in a private directory")
+    if resolved.suffix.lower() not in {".py", ".md", ".yaml", ".yml", ".json", ".txt"}:
+        raise WorkflowError("capability_missing", "Only selected textual source can be injected")
+    raw = resolved.read_bytes()
+    if len(raw) > 256_000:
+        raise WorkflowError("context_budget_exceeded", "Selected source exceeds 256 KB")
+    checksum = hashlib.sha256(raw).hexdigest()
+    if expected_sha256 is not None and expected_sha256 != checksum:
+        raise WorkflowError("source_stale", path)
+    return {"path": relative.as_posix(), "sha256": checksum, "text": raw.decode("utf-8")}
+
+
+@dataclass(frozen=True)
+class ContextSelection:
+    task_id: str
+    role: str
+    mode: str
+    refs: list[dict]
+    sources: list[dict] = field(default_factory=list)
+    local_working: dict = field(default_factory=dict)
+    optional: list[dict] = field(default_factory=list)
+
+
+class ContextBuilder:
+    def __init__(self, repository, project_root, budget_bytes=100_000):
+        self.repository, self.project_root, self.budget_bytes = repository, Path(project_root), budget_bytes
+
+    def build(self, selection: ContextSelection, approvals: ApprovalView):
+        if selection.role not in ALLOWED:
+            raise WorkflowError("invalid_role", selection.role)
+        local_schema = obj({"feedback": arr(FEEDBACK),
+                            "answers": arr(obj({"id": {"type": "string"}, "answer": {"type": "string"}})),
+                            "previous_proposal": {"anyOf": [payload_schema(ROLE_KIND[selection.role]), {"type": "null"}]},
+                            "mode": {"const": selection.mode},
+                            "diagnostics": arr(obj({"criterion_id": {"type": "string"},
+                                                     "message": {"type": "string"},
+                                                     "evidence_ref": {"type": "string"}}))}, required=[])
+        validate(local_schema, selection.local_working, "role_access_denied")
+        skill = binding(selection.role, selection.mode)
+        artifacts = []
+        for ref in selection.refs:
+            artifact = approvals.require(ref)
+            if artifact["kind"] not in ALLOWED[selection.role]:
+                raise WorkflowError("role_access_denied", artifact["kind"])
+            content = artifact["payload"]
+            # Creator sees objective summary and scene continuity, not the entire upstream script.
+            if selection.role == "creator" and artifact["kind"] == "intent":
+                content = {"objectives": content["objectives"], "message": content["message"]}
+            if selection.role == "creator" and artifact["kind"] == "design":
+                content = {"scene_order": [s["scene_id"] for s in content["scenes"]]}
+            artifacts.append({"ref": ref, "kind": artifact["kind"], "payload": content})
+            if selection.role == "creator" and artifact["kind"] == "scene_task":
+                for dependency in artifact["dependencies"]:
+                    prior = approvals.require(dependency)
+                    if prior["kind"] == "scene_task":
+                        artifacts.append({"ref": dependency, "kind": "continuity",
+                                          "payload": {"scene_id": prior["payload"]["scene_id"],
+                                                      "continuity": prior["payload"]["continuity"]}})
+        kinds = {a["kind"] for a in artifacts}
+        required = {"director": {"project"}, "designer": {"project", "intent"},
+                    "creator": {"project", "intent", "design", "style", "scene_task"}}[selection.role]
+        if not required <= kinds:
+            raise WorkflowError("context_required", "Missing required role artifacts: " + str(sorted(required - kinds)))
+        for artifact in artifacts:
+            for asset in artifact["payload"].get("assets", []):
+                relative = Path(asset["path"])
+                resolved = (self.project_root / relative).resolve()
+                if (relative.is_absolute() or not resolved.is_relative_to(self.project_root.resolve())
+                        or any(p.casefold() in BLOCKED_PARTS or p.startswith(".env") for p in relative.parts)):
+                    raise WorkflowError("source_forbidden", "Asset escapes the allowed workspace")
+                if not resolved.is_file() or hashlib.sha256(resolved.read_bytes()).hexdigest() != asset["sha256"]:
+                    raise WorkflowError("source_stale", "Asset is missing or changed: " + asset["path"])
+        sources = []
+        for source in selection.sources:
+            if selection.role != "creator":
+                raise WorkflowError("role_access_denied", "Only Creator receives selected Python sources")
+            sources.append(source_snapshot(self.project_root, source["path"], source["sha256"]))
+        if selection.role == "creator" and not sources:
+            raise WorkflowError("context_required", "Creator needs the selected source and base checksum")
+        project = [a for a in artifacts if a["kind"] == "project"]
+        packet = {"schema_version": 1, "project_id": self.repository.project_id,
+                  "workflow_id": self.repository.workflow_id, "task_id": selection.task_id,
+                  "role": selection.role, "effective_mode": selection.mode, "global": skill,
+                  "project": project, "task": [a for a in artifacts if a["kind"] != "project"],
+                  "local_working": {"sources": sources, **selection.local_working}, "optional": []}
+        if len(serialize(packet).encode("utf-8")) > self.budget_bytes:
+            raise WorkflowError("context_budget_exceeded", "Required context exceeds the role byte budget")
+        omitted = []
+        for item in selection.optional:
+            packet["optional"].append(item)
+            if len(serialize(packet).encode("utf-8")) > self.budget_bytes:
+                packet["optional"].pop()
+                omitted.append(item.get("id", digest(item)))
+        text = serialize(packet)
+        components = [{"kind": a["kind"], "ref": a["ref"], "bytes": len(serialize(a).encode("utf-8"))}
+                      for a in artifacts]
+        return {"text": text, "packet": packet, "manifest": {
+            "builder_version": 1, "packet_hash": digest(text), "bytes_utf8": len(text.encode("utf-8")),
+            "layer_bytes": {k: len(serialize(packet[k]).encode("utf-8"))
+                            for k in ("global", "project", "task", "local_working", "optional")},
+            "components": components, "omitted": omitted, "source_count": len(sources),
+            "skill_fingerprint": skill["fingerprint"], "token_estimate": None,
+            "token_estimate_reason": "no_verified_tokenizer", "input_visibility": "partial",
+            "filesystem_isolation": False}}

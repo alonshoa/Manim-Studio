@@ -113,6 +113,16 @@ class CodexRunner:
     def start(self, request: RunRequest) -> RunHandle:
         return self._submit(request, None)
 
+    def lookup(self, request_id: str) -> RunHandle | None:
+        """Find a durably registered request without dispatching or replaying input."""
+        safe_id(request_id)
+        with self.store.lock():
+            path = self.store.root / "requests.json"
+            entry = read_json(path).get(request_id) if path.exists() else None
+            if entry is None:
+                return None
+            return RunHandle(entry["run_id"], self.store.run_dir(entry["run_id"]))
+
     def resume(self, request: RunRequest, thread_ref: str) -> RunHandle:
         safe_id(thread_ref)
         return self._submit(request, thread_ref)

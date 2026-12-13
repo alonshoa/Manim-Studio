@@ -1119,6 +1119,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="Manim Studio project tools.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+    from manim_studio.workflow_v2.cli import add_parser as add_workflow_parser
+    add_workflow_parser(subparsers)
     research_parser = subparsers.add_parser('research', help='Research annotation tools.')
     research_commands = research_parser.add_subparsers(dest='research_command', required=True)
     research_rpc = research_commands.add_parser('rpc', help='Dedicated prompt annotation RPC transport.')
@@ -1645,6 +1647,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "workflow":
+        from manim_studio.workflow_v2.cli import run as run_workflow
+        return run_workflow(args)
     if args.command == 'research' and args.research_command in ('start', 'finish'):
         from manim_studio.research_lifecycle import start, finish
         try:
@@ -1660,7 +1665,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == 'research':
         if args.research_command in ('verify-export', 'restore-export'):
             from manim_studio.research_export import verify_export, restore_export
-            import json
             try:
                 result = verify_export(args.path) if args.research_command == 'verify-export' else restore_export(args.path, args.destination)
                 print(json.dumps(result, ensure_ascii=False))

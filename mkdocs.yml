@@ -42,6 +42,7 @@ nav:
       - Movie Sessions: concepts/movie-sessions.md
       - Interactive Authoring: concepts/interactive-authoring.md
   - Workflows:
+      - Experimental Workflow v2: workflows/experimental-workflow-v2.md
       - Experimental Agent Runner: workflows/experimental-agent-runner.md
       - Render A Scene: workflows/render-a-scene.md
       - Render A Beat: workflows/render-a-beat.md
@@ -82,6 +83,8 @@ nav:
   - Release Readiness: release-readiness-v0.1.0.md
   - Contributing:
       - Workflow v2 Agent Runner Design: design/workflow-v2-35-agent-runner-he.md
+      - Workflow v2 Context Contracts Design: design/workflow-v2-36-context-contracts-he.md
+      - Workflow v2 Controller Design: design/workflow-v2-37-controller-he.md
       - Development: contributing/development.md
       - Documentation: contributing/documentation.md
       - Scene Migration: contributing/scene-migration.md
