@@ -85,6 +85,7 @@ nav:
       - Workflow v2 Agent Runner Design: design/workflow-v2-35-agent-runner-he.md
       - Workflow v2 Context Contracts Design: design/workflow-v2-36-context-contracts-he.md
       - Workflow v2 Controller Design: design/workflow-v2-37-controller-he.md
+      - Workflow v2 Research Monitoring Design: design/workflow-v2-43-research-monitoring-he.md
       - Development: contributing/development.md
       - Documentation: contributing/documentation.md
       - Scene Migration: contributing/scene-migration.md
