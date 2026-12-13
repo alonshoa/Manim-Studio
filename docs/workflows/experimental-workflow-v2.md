@@ -166,10 +166,11 @@ Runtime workflow/research stores are omitted from staged workspace copies.
 
 Research remains separately opt-in through the existing lifecycle. A workflow
 does not start a study, claim capture, attach its independent threads, finish
-research, or export evidence automatically. #43 owns multi-thread research
-integration; its [proposed design](../design/workflow-v2-43-research-monitoring-he.md)
-defines source bindings, usage reconciliation and comparative exports (not yet
-implemented). Even when this operator conversation is captured, runner evidence
+research, or export evidence automatically. The
+[joint #41/#43 design](../design/workflow-v2-41-43-revisions-research-he.md)
+connects feedback routing, targeted revision impact, approved editions and rollback
+with multi-thread content capture, usage reconciliation and comparative exports
+(not yet implemented). Even when this operator conversation is captured, runner evidence
 is not automatically a fully captured managed multi-thread study.
 
 ## Verification and checkpoint
