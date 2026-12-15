@@ -170,7 +170,8 @@ research, or export evidence automatically. The
 [joint #41/#43 design](../design/workflow-v2-41-43-revisions-research-he.md)
 connects feedback routing, targeted revision impact, approved editions and rollback
 with multi-thread content capture, usage reconciliation and comparative exports
-(not yet implemented). Even when this operator conversation is captured, runner evidence
+([local implementation and operator guide](workflow-v2-revisions-research.md)).
+The joint real pilot remains pending. Even when this operator conversation is captured, runner evidence
 is not automatically a fully captured managed multi-thread study.
 
 ## Verification and checkpoint

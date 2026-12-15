@@ -1,8 +1,10 @@
 # דיזיין משותף #41 ו־#43: תיקונים, גרסאות וניסוי שניתן לבחון
 
-תאריך: 13.12.2026. סטטוס: הצעת תכנון מחודשת לפני מימוש. מסמך זה מחליף את התכנון הנפרד של #43.
+תאריך: 13.12.2026. סטטוס: מימוש מקומי בבדיקה; פיילוט אמיתי ואישור משתמש לסגירת שני ה־issues עדיין נדרשים. [מדריך ההפעלה](../workflows/workflow-v2-revisions-research.md) מתאר את הממשקים הממומשים. מסמך זה מחליף את התכנון הנפרד של #43.
 
 Issues: [#41 — Feedback & Revision Routing](https://github.com/alonshoa/Manim-Studio/issues/41), [#43 — Research & Resource Monitoring](https://github.com/alonshoa/Manim-Studio/issues/43). הורה: [#34](https://github.com/alonshoa/Manim-Studio/issues/34). בסיס: [#35](workflow-v2-35-agent-runner-he.md), [#36](workflow-v2-36-context-contracts-he.md), [#37](workflow-v2-37-controller-he.md).
+
+סדר ההשלמה ובדיקות הקבלה מפורטים ב־[תוכנית ההשלמה מ־15.12.2026](workflow-v2-41-43-completion-plan-he.md); תוצאות המימוש והחסמים הנותרים מפורטים ב־[דוח הקבלה](../workflows/workflow-v2-41-43-acceptance-he.md).
 
 ## התוצאה המבוקשת
 
