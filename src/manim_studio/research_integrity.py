@@ -14,7 +14,7 @@ from manim_studio.research_sessions import ResearchSessionError
 CHECKER_VERSION = 1
 SHA = re.compile(r"^[0-9a-f]{64}$")
 PROJECTIONS = ('research_artifacts', 'artifact_snapshots', 'research_decisions',
-               'timing_intervals', 'timing_reports', 'run_contexts')
+               'timing_intervals', 'timing_reports', 'run_contexts', 'workflow_bindings', 'workflow_records')
 
 
 def utc():
@@ -76,6 +76,12 @@ def snapshot(log, db, session):
     data['pending_jobs'] = [dict(id=r['id'], status=r['status']) for r in db.execute(
         "SELECT id,status FROM artifact_jobs WHERE session_id=? AND status IN ('pending','running')", (session,))]
     data['contents'] = contents
+    if projections.get('workflow_bindings'):
+        from manim_studio.research_workflow_coverage import read_boundary
+        enabled = db.execute("SELECT value FROM config WHERE key='enabled'").fetchone()
+        data['workflow_boundaries'] = [read_boundary(r['payload']) if r['payload']['status'] != 'closed' and lifecycle and lifecycle['state'] == 'active' and enabled and enabled[0] == 'true' else
+            r['payload'].get('end_boundary', {'binding_id': r['id'], 'boundary': 'unavailable'})
+            for r in projections['workflow_bindings']]
     return data
 
 
@@ -289,8 +295,18 @@ def check(data, root=None, deep=False, progress=None):
         add('model_metadata_unknown', 'timing')
     if not data['projections']['run_contexts']:
         add('run_context_unknown', 'timing')
+    workflow_coverage = None
+    if data['projections'].get('workflow_bindings'):
+        from manim_studio.research_workflow import summarize_workflow
+        workflow_coverage = summarize_workflow(data['projections'].get('workflow_records', []),
+            boundaries=data.get('workflow_boundaries'), bindings=data['projections']['workflow_bindings'])['capture_coverage']
+        domains['workflow'] = 'valid'
+        for dimension, status in workflow_coverage['dimensions'].items():
+            if status in ('partial', 'unknown', 'unverified'):
+                add('workflow_' + dimension + '_' + status, 'workflow')
     return dict(checker_version=CHECKER_VERSION, snapshot_seq=data['snapshot_seq'],
                 project_id=data['project_id'], session_id=data['session_id'], deep=deep,
                 completed_at=utc(), domains=domains, findings=findings,
                 time_summary=summary, unavailable=sorted(unavailable),
+                **({'workflow_coverage': workflow_coverage} if workflow_coverage is not None else {}),
                 coverage='partial' if any(v in ('partial', 'invalid') for v in domains.values()) else 'unverified')

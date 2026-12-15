@@ -41,6 +41,19 @@ candidate_source baseline_source values policy interval report context summary t
 os git packages classifier model_turn authoring classification waiting tracked canonical reported families run_context
 '''.split())
 LISTS = frozenset('reasons related_prompt_ids event_ids warnings'.split())
+SCALARS = SCALARS | frozenset('''binding_id workflow_id case_id edition_id run_id task_id scene_id turn_id
+identity sequence generation first_sequence prepared_generation required consent actor content_hash
+input_tokens cached_input_tokens uncached_input_tokens output_tokens reasoning_tokens
+reasoning_is_output_subset wall_ms archive_error fingerprint observed_at'''.split())
+SCALARS = SCALARS | frozenset(('scale_id', 'scale_version', 'stage'))
+SCALARS = SCALARS | frozenset(('phase', 'render_id', 'operation', 'target', 'error_code'))
+SCALARS = SCALARS | frozenset(('case_state', 'outcome', 'rework_kind', 'payload_hash', 'timing_ref'))
+OBJECTS = OBJECTS | frozenset('data usage content record capture research_capture quota_observation workflow_scope payload ref'.split())
+LISTS = LISTS | frozenset(('epoch', 'expected_epoch'))
+SCALARS = SCALARS | frozenset('coverage_version ack_sequence verified boundary phase source_checksum association_version last_durable_sequence error event_sequence in_scope'.split())
+OBJECTS = OBJECTS | frozenset(('operator', 'stream'))
+LISTS = LISTS | frozenset(('expected_events', 'archive_errors', 'pending_events', 'capture_epoch'))
+OBJECTS = OBJECTS | frozenset(('end_boundary',))
 
 
 def safe_path(name):
@@ -57,7 +70,11 @@ def metadata(value):
         return {}
     result = {}
     for key, item in value.items():
-        if key in SCALARS and (item is None or isinstance(item, (str, bool, int, float))):
+        if key == 'route' and isinstance(item, dict):
+            result[key] = {k: item[k] for k in ('stage', 'rework_kind', 'actor') if k in item}
+        elif key == 'expected_requests' and isinstance(item, list):
+            result[key] = [metadata(v) for v in item if isinstance(v, dict)]
+        elif key in SCALARS and (item is None or isinstance(item, (str, bool, int, float))):
             result[key] = item
         elif key in OBJECTS and isinstance(item, dict):
             result[key] = metadata(item)
@@ -82,17 +99,20 @@ def package_snapshot(data, full):
         result['projections'] = {table: [{**{k: v for k, v in r.items() if k != 'payload'},
                                         'payload': metadata(r['payload'])} for r in rows]
                                  for table, rows in data['projections'].items()}
+        if 'workflow_boundaries' in result:
+            result['workflow_boundaries'] = [metadata(b) for b in result['workflow_boundaries']]
     return result
 
 
 def write_package(root, data, report, job_id, mode, staging, progress):
     full = mode == 'full'
+    workflow = bool(data['projections'].get('workflow_bindings'))
     members = {}
     unavailable = set(report['unavailable'])
-    manifest = dict(export_version=EXPORT_VERSION, export_id=job_id, mode=mode,
+    manifest = dict(export_version=2 if workflow else EXPORT_VERSION, export_id=job_id, mode=mode,
                     project_id=data['project_id'], session_id=data['session_id'],
                     snapshot_seq=data['snapshot_seq'], schema_version=data['schema_version'],
-                    checker_version=report['checker_version'], aggregation_version=1,
+                    checker_version=report['checker_version'], aggregation_version=3 if workflow else 1,
                     unavailable=sorted(unavailable), members=members)
     with zipfile.ZipFile(staging, 'x', compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
         def write(name, chunks):
@@ -107,6 +127,10 @@ def write_package(root, data, report, job_id, mode, staging, progress):
         write('snapshot.json', [_json(package_snapshot(data, full)).encode('utf-8')])
         write('integrity.json', [_json(report).encode('utf-8')])
         write('summaries/time.json', [_json(report['time_summary']).encode('utf-8')])
+        if workflow:
+            from manim_studio.research_workflow import export_members
+            for name, content in export_members(data, full).items():
+                write(name, [content])
         if full:
             for index, (sha, descriptor) in enumerate(data['contents'].items()):
                 progress(index, len(data['contents']))
@@ -164,15 +188,21 @@ def verify_export(path, progress=None):
                 return json.loads(archive.read(name), object_pairs_hook=unique,
                                   parse_constant=lambda _: fail('invalid_number'))
             manifest = read_json('manifest.json')
-            if (manifest.get('export_version') != EXPORT_VERSION or manifest.get('mode') not in ('metadata', 'full')
+            if (manifest.get('export_version') not in (1, 2) or manifest.get('mode') not in ('metadata', 'full')
                     or not isinstance(manifest.get('export_id'), str)):
                 fail('unsupported_export')
             from manim_studio.research_schema import VERSION
             if (type(manifest.get('schema_version')) is not int or not 1 <= manifest['schema_version'] <= VERSION
-                    or manifest.get('checker_version') != 1 or manifest.get('aggregation_version') != 1):
+                    or manifest.get('checker_version') != 1 or manifest.get('aggregation_version') not in
+                        ((1,) if manifest['export_version'] == 1 else (2, 3))):
                 fail('unsupported_export_schema')
             members = manifest['members']
             required = {'events.jsonl', 'snapshot.json', 'integrity.json', 'summaries/time.json'}
+            if manifest['export_version'] == 2:
+                required.update({'workflow/manifest.json', 'workflow/events.jsonl', 'workflow/runs.jsonl',
+                    'workflow/cases.jsonl', 'workflow/editions.jsonl',
+                    'workflow/content-inventory.json', 'workflow/coverage.json', 'workflow/review.md',
+                    'summaries/workflow.json', 'summaries/workflow.csv'})
             if not required <= set(members) or set(members) | {'manifest.json'} != {i.filename for i in infos}:
                 fail('inventory_mismatch')
             for index, (name, expected) in enumerate(members.items()):
@@ -255,7 +285,8 @@ def verify_export(path, progress=None):
                 if calculated != summary:
                     fail('time_replay_mismatch')
                 from manim_studio.research_integrity import check, PROJECTIONS
-                if set(data['projections']) != set(PROJECTIONS):
+                expected_projections = set(PROJECTIONS if data['schema_version'] >= 8 else PROJECTIONS[:-2])
+                if set(data['projections']) != expected_projections:
                     fail('projection_inventory_mismatch')
                 replay = dict(data, events=events, contents={name.rsplit('/', 1)[1]: dict(storage='verified_export', size=info['size'])
                               for name, info in members.items() if name.startswith('content/')})
@@ -263,6 +294,11 @@ def verify_export(path, progress=None):
                 for domain in ('links', 'decisions', 'timing'):
                     if replayed['domains'][domain] == 'invalid' and report['domains'][domain] != 'invalid':
                         fail('integrity_replay_mismatch')
+            if manifest['export_version'] == 2:
+                from manim_studio.research_workflow import export_members
+                for name, raw in export_members(dict(data, events=events), manifest['mode'] == 'full', manifest['aggregation_version']).items():
+                    if archive.read(name) != raw:
+                        fail('workflow_replay_mismatch')
             return dict(valid=True, export_id=manifest['export_id'], mode=manifest['mode'],
                         session_id=manifest['session_id'], snapshot_seq=manifest['snapshot_seq'],
                         members=len(members), coverage=report['coverage'], domains=report['domains'])

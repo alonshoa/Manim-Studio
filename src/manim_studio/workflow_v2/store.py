@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-from manim_studio.agents.store import RunStore, read_json, safe_id, write_json
-from .contracts import ID, REF, WorkflowError, arr, obj, validate
+import hashlib
+import os
+import tempfile
+from manim_studio.agents.store import RunStore, digest, read_json, safe_id, write_json
+from .contracts import ID, REF, CASE_SCHEMA, PLAN_SCHEMA, EDITION_SCHEMA, WorkflowError, arr, obj, validate
 
 STATE_SCHEMA = obj({
-    "schema_version": {"const": 1}, "workflow_id": ID, "project_id": ID,
+    "schema_version": {"const": 2}, "workflow_id": ID, "project_id": ID,
     "start_hash": {"type": "string"}, "project_root": {"type": "string"},
     "catalog_path": {"type": "string"}, "mode": {"enum": ["guided", "flexible"]},
     "policy": {"type": "object"}, "policy_version": {"const": 1},
@@ -20,6 +23,12 @@ STATE_SCHEMA = obj({
     "tasks": {"type": "object"}, "approved_refs": {"type": "object", "additionalProperties": REF},
     "approvals": {"type": "array"}, "commands": {"type": "object"}, "effects": {"type": "object"},
     "last_error": {"type": ["object", "null"]}, "research": {"type": "object"}, "project_ref": REF,
+    "cases": {"type": "object", "additionalProperties": {**CASE_SCHEMA, "properties": {
+        **CASE_SCHEMA["properties"], "plans": arr(PLAN_SCHEMA)}}},
+    "editions": {"type": "object", "additionalProperties": EDITION_SCHEMA}, "events": {"type": "array"},
+    "current_edition": {"type": ["string", "null"]}, "reuse_attestations": {"type": "object"},
+    "rollback_plan": {"type": ["object", "null"]},
+    "dependency_evidence": {"type": "object"},
 })
 
 
@@ -39,9 +48,19 @@ class WorkflowStore:
             state = read_json(self.directory(workflow_id) / "state.json")
         except (FileNotFoundError, ValueError) as exc:
             raise WorkflowError("workflow_missing", workflow_id) from exc
-        if state.get("schema_version") != 1 or state.get("workflow_id") != workflow_id:
+        if state.get("schema_version") == 1:
+            state.update(schema_version=2, cases={}, editions={}, events=[], current_edition=None,
+                         reuse_attestations={}, rollback_plan=None)
+        state.setdefault("dependency_evidence", {})
+        if state.get("schema_version") != 2 or state.get("workflow_id") != workflow_id:
             raise WorkflowError("unsupported_version", "Invalid workflow snapshot")
         validate(STATE_SCHEMA, state, "invalid_state")
+        for edition in state["editions"].values():
+            content = {key: edition[key] for key in ("selection", "sources", "assembly")}
+            if "assets" in edition:
+                content["assets"] = edition["assets"]
+            if digest(content) != edition["content_hash"]:
+                raise WorkflowError("edition_corrupt", "Immutable edition checksum mismatch")
         for key, task in state["tasks"].items():
             if task.get("task_id") != key or task.get("role") not in {"director", "designer", "creator"}:
                 raise WorkflowError("invalid_state", "Task identity or role mismatch")
@@ -53,4 +72,36 @@ class WorkflowStore:
 
     def save(self, state):
         validate(STATE_SCHEMA, state, "invalid_state")
-        write_json(self.directory(state["workflow_id"]) / "state.json", state)
+        path = self.directory(state["workflow_id"]) / "state.json"
+        if path.exists():
+            original = read_json(path)
+            backup = path.with_name("state-v1-backup.json")
+            if original.get("schema_version") == 1 and not backup.exists():
+                write_json(backup, original)
+        write_json(path, state)
+
+    def retain_content(self, raw):
+        sha = hashlib.sha256(raw).hexdigest()
+        target = self.root / "content" / sha
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            self.content(sha)
+            return sha
+        fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=".content-")
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, target)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        return sha
+
+    def content(self, sha):
+        if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
+            raise WorkflowError("restore_unavailable", "Invalid content hash")
+        raw = (self.root / "content" / sha).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != sha:
+            raise WorkflowError("restore_unavailable", "Operational restore content is corrupt")
+        return raw

@@ -44,6 +44,22 @@ def identifier(value):
     return value
 
 
+def workflow_scope(db, session, value):
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) - {"workflow_id", "case_id", "stage", "scene_id"}:
+        fail("invalid_workflow_scope")
+    from manim_studio.agents.store import safe_id
+    for item in value.values():
+        safe_id(item)
+    if value.get("stage") not in (None, "intent", "design", "production"):
+        fail("invalid_workflow_scope")
+    bindings = [json.loads(r[0]) for r in db.execute("SELECT payload FROM workflow_bindings WHERE session_id=?", (session,))]
+    if not any(b["workflow_id"] == value.get("workflow_id") for b in bindings):
+        fail("workflow_binding_missing")
+    return dict(value)
+
+
 def seconds(value):
     if (
         isinstance(value, bool)
@@ -420,6 +436,7 @@ class ResearchTiming:
                 fail("measurement_link_mismatch")
         data = {
             "interval_id": str(uuid.uuid4()),
+            "workflow_scope": workflow_scope(db, session, p.get("workflow_scope")),
             "session_id": session,
             "participant_id": state["participant_id"],
             "category": category,
@@ -542,6 +559,7 @@ class ResearchTiming:
             fail("measurement_already_reported")
         data = {
             "report_id": id,
+            "workflow_scope": workflow_scope(db, session, p.get("workflow_scope", previous.get("workflow_scope") if previous else None)),
             "session_id": session,
             "category": category,
             "seconds": value,

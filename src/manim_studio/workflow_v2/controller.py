@@ -15,13 +15,17 @@ from .contracts import (FEEDBACK, ROLE_KIND, WorkflowError, has_blockers, output
 from .production import ProductionAdapter
 from .role_skills import binding
 from .store import WorkflowStore
+from .revisions import RevisionController, CASE_ACTIONS, record_event
+from .dependencies import compare, closure, design_payload
+from . import telemetry
+from . import delivery
 
 STAGES = ("intent", "design", "production")
 ROLES = {"intent": "director", "design": "designer", "production": "creator"}
 SETTLED = {"applied", "abandoned"}
 
 
-class WorkflowController:
+class WorkflowController(RevisionController):
     def __init__(self, root, *, runner=None, production=None, budget_bytes=100_000):
         self.store = WorkflowStore(root)
         self.runner = runner if runner is not None else CodexRunner(self.store.root)
@@ -52,7 +56,7 @@ class WorkflowController:
                 if state["start_hash"] != request_hash:
                     raise WorkflowError("command_conflict", "Start command ID reused with different content")
                 return self.summary(state)
-            state = {"schema_version": 1, "workflow_id": workflow_id,
+            state = {"schema_version": 2, "workflow_id": workflow_id,
                      "project_id": "p-" + digest(project["root"])[:24], "start_hash": request_hash,
                      "project_root": project["root"], "catalog_path": project["catalog_path"],
                      "mode": project["mode"], "policy": policy.__dict__, "policy_version": 1,
@@ -61,13 +65,17 @@ class WorkflowController:
                      "stages": {s: {"status": "PENDING", "proposed": [], "approved": [], "tasks": []}
                                 for s in STAGES}, "tasks": {}, "approved_refs": {}, "approvals": [],
                      "commands": {}, "effects": {}, "last_error": None,
-                     "research": {"enabled_by_workflow": False, "consent": "separate_existing_lifecycle"}}
+                     "research": {"enabled_by_workflow": False, "consent": "separate_existing_lifecycle"},
+                     "cases": {}, "editions": {}, "events": [], "current_edition": None,
+                     "reuse_attestations": {}, "rollback_plan": None, "dependency_evidence": {}}
             repo = self.repo(state)
             ref = repo.publish("project", "project", project, [], actor="user", role="operator", task_id="start")
             state["project_ref"] = ref
             state["approved_refs"]["project"] = ref
             self._task(state, "intent", [ref])
+            record_event(state, "workflow.started", actor="user", project_ref=ref)
             self.store.save(state)
+        delivery.register(state, self.store.root)
         return self.summary(state)
 
     def _task(self, state, stage, dependencies, scene_ref=None):
@@ -84,7 +92,7 @@ class WorkflowController:
         return task
 
     def _view(self, state):
-        return ApprovalView(self.repo(state), state["approved_refs"])
+        return ApprovalView(self.repo(state), state["approved_refs"], state["reuse_attestations"])
 
     def _current(self, state, task_id=None):
         if task_id:
@@ -142,18 +150,50 @@ class WorkflowController:
     def command(self, workflow_id, action, *, command_id, expected_generation, **args):
         safe_id(command_id)
         request_hash = digest({"action": action, "args": args, "expected_generation": expected_generation})
+        before = self.store.load(workflow_id)
+        replay = command_id in before["commands"]
+        if not replay and before["generation"] != expected_generation:
+            raise WorkflowError("stale_generation", f"Expected generation {before['generation']}")
+        if action == "research-bind" and not replay:
+            from manim_studio.research_workflow import WorkflowResearch
+            prepared = WorkflowResearch(args.get("research_root") or before["project_root"]).prepare(before, self.store.root,
+                session_id=args.get("session_id"), expected_revision=args.get("session_revision"),
+                consent=args.get("consent"), operator_thread_id=args.get("operator_thread_id"),
+                experiment=args.get("experiment"), required=args.get("required", True), command_id=command_id)
+            prepared["prior_editions"] = list(before["editions"])
+            prepared["baseline_refs"] = list(before["approved_refs"].values())
+            prepared["baseline_edition"] = before["current_edition"]
+            args["prepared_binding"] = prepared
+        if action == "research-unbind" and not replay and telemetry.service(before):
+            telemetry.service(before).close(before["research"]["binding"]["binding_id"])
+        if action == "quality-report" and not replay:
+            if not telemetry.service(before):
+                raise WorkflowError("research_binding_missing", "Bind research before quality reporting")
+            report = args.get("report")
+            if not isinstance(report, dict):
+                raise WorkflowError("invalid_quality_report", "Provide a structured report")
+            if report.get("ref") not in before["approved_refs"].values():
+                raise WorkflowError("stale_approval", "Report quality against an exact approved ref")
+            telemetry.service(before).quality(before["research"]["binding"]["binding_id"], report, command_id=command_id)
+        operation_permit = telemetry.permit(before) if not replay else None
+        if (not replay and operation_permit and before["research"]["binding"].get("required")
+                and action in {"preview", "approve", "delivery-render", "delivery-build", "delivery-export"}):
+            capture_status = telemetry.sync(self, before)
+            if not capture_status["content_ready"]:
+                raise WorkflowError("content_not_ready", "Resolve pending research content before this operation")
         execution_guard = (RunStore(self.store.directory(workflow_id) / "execution").lock()
                            if action == "abandon-effect" else nullcontext())
         with execution_guard:
-            self._commit_command(workflow_id, action, command_id, expected_generation, args, request_hash)
+            self._commit_command(workflow_id, action, command_id, expected_generation, args, request_hash, operation_permit)
         if action != "abandon-effect":
             # Never hold workflow metadata lock while calling runner or project services.
             self._perform(workflow_id, command_id)
         return self.status(workflow_id)
 
-    def _commit_command(self, workflow_id, action, command_id, expected_generation, args, request_hash):
+    def _commit_command(self, workflow_id, action, command_id, expected_generation, args, request_hash, operation_permit=None):
         with self.store.lock(workflow_id):
             state = self.store.load(workflow_id)
+            state["research"]["permit"] = deepcopy(operation_permit)
             previous = state["commands"].get(command_id)
             if previous:
                 if previous["hash"] != request_hash:
@@ -163,10 +203,57 @@ class WorkflowController:
                     raise WorkflowError("stale_generation", f"Expected generation {state['generation']}")
                 self._transition(state, action, command_id, args)
                 self._record_command(state, command_id, request_hash)
-                self.store.save(state)
+                state["commands"][command_id]["action"] = action
+                record_event(state, "command." + action, actor="user", command_id=command_id, arguments=args)
+                baseline = digest(self.store.load(workflow_id))
+        if previous:
+            return
+        # SQLite and workflow write locks never nest. Uncommitted seals remain
+        # prepared evidence; they cannot become transitions without the state CAS.
+        if operation_permit:
+            research = telemetry.service(state)
+            seals = state["research"].setdefault("seals", {})
+            for event in state["events"]:
+                if event.get("capture") == operation_permit and event["id"] not in seals:
+                    sealed = research.seal(operation_permit["binding_id"], event["id"], event, operation_permit)
+                    if sealed:
+                        seals[event["id"]] = sealed
+        with self.store.lock(workflow_id):
+            if digest(self.store.load(workflow_id)) != baseline:
+                raise WorkflowError("stale_generation", "Workflow changed while sealing command evidence")
+            self.store.save(state)
 
     def _transition(self, state, action, command_id, args):
         lifecycle = state["lifecycle"]
+        if action == "release-management":
+            self._idle(state)
+            return
+        if action in {"delivery-render", "delivery-build", "delivery-export"}:
+            edition = self._delivery_guard(state)
+            task = self._current(state)
+            effect_id = "delivery-" + command_id
+            state["effects"][effect_id] = {"effect_id": effect_id, "kind": "delivery", "status": "prepared",
+                "task_id": task["task_id"], "command_id": command_id, "operation": action.split("-")[1],
+                "edition_id": edition["edition_id"], "edition_hash": edition["content_hash"],
+                **{k: args[k] for k in ("profile", "target", "deck", "format") if k in args}}
+            return
+        if action == "research-bind":
+            state["research"].update(binding=args["prepared_binding"], enabled_by_workflow=False)
+            return
+        if action == "research-unbind":
+            state["research"] = {"enabled_by_workflow": False, "consent": "separate_existing_lifecycle"}
+            return
+        if action in {"research-sync", "quality-report"}:
+            return
+        if action in CASE_ACTIONS:
+            if lifecycle not in {"ACTIVE", "COMPLETED"}:
+                raise WorkflowError("invalid_transition", "Resume the workflow before revision")
+            if action == "rollback":
+                args = {**args, "rollback_command_id": command_id}
+            self._revision_command(state, action, args)
+            if action in {"approve-plan", "rollback"}:
+                state["lifecycle"] = "ACTIVE"
+            return
         if action == "cancel":
             if lifecycle not in {"COMPLETED", "CANCELLED"}:
                 state["lifecycle"] = "CANCELLING"
@@ -195,6 +282,7 @@ class WorkflowController:
             return
         task = self._current(state, args.get("task_id"))
         if action == "finish":
+            self._delivery_guard(state)
             if any(s["status"] != "APPROVED" for s in state["stages"].values()) or any(
                     e["status"] not in SETTLED for e in state["effects"].values()):
                 raise WorkflowError("invalid_transition", "All stages and effects must be complete")
@@ -217,6 +305,9 @@ class WorkflowController:
         if task is None:
             raise WorkflowError("invalid_transition", "No task available")
         self._deps(state, task)
+        case = state["cases"].get(task.get("case_id"))
+        if case and case["state"] == "IMPACT_REVIEW" and action in {"advance", "approve", "preview"}:
+            raise WorkflowError("impact_review_required", "Approve the expanded actual impact first")
         if action not in self._task_actions(state, task):
             if action == "approve" and task["role"] == "creator" and task["state"] == "REVIEW_REQUIRED":
                 raise WorkflowError("preview_required", "Approve exact preview evidence after preview")
@@ -242,6 +333,9 @@ class WorkflowController:
             task["answers"].extend(answers)
             task.update(state="READY", context_requests=[])
         elif action in {"revise", "reject"}:
+            if any(c["state"] not in {"RESOLVED", "CANCELLED", "SUPERSEDED"} and c["task_ids"]
+                   and task["task_id"] not in c["task_ids"] for c in state["cases"].values()):
+                raise WorkflowError("revision_conflict", "Resolve or replan the active revision before changing another scope")
             feedback = args.get("feedback")
             validate(FEEDBACK, feedback)
             if feedback["artifact"] not in task["proposed"]:
@@ -288,6 +382,9 @@ class WorkflowController:
                 if source["path"] != scene["source_path"]:
                     raise WorkflowError("source_stale", "Scene source differs from registered target")
                 sources = [{"path": source["path"], "sha256": source["sha256"]}]
+                for path, sha in state["dependency_evidence"].get(scene["scene_id"], {}).items():
+                    if path in scene["code_references"] and path != source["path"]:
+                        sources.append({"path": path, "sha256": sha})
             context = ContextBuilder(self.repo(state), state["project_root"], self.budget_bytes).build(
                 ContextSelection(task["task_id"], task["role"], state["mode"], task["dependencies"],
                                  sources=sources, local_working={"feedback": task["feedback"],
@@ -300,7 +397,10 @@ class WorkflowController:
             write_json(packet_dir / "packet.json", context)
             effect = {"effect_id": request_id, "kind": "dispatch", "command_id": command_id,
                       "task_id": task["task_id"], "status": "prepared", "request": request.to_dict(),
-                      "thread_ref": task["thread_ref"], "packet_hash": context["manifest"]["packet_hash"]}
+                      "thread_ref": task["thread_ref"], "packet_hash": context["manifest"]["packet_hash"],
+                      "consumption": deepcopy(context["manifest"]["consumption"])}
+            effect.update(case_id=task.get("case_id"), scene_id=(self.repo(state).get(task["scene_ref"])["payload"]["scene_id"]
+                          if task["scene_ref"] else None), stage=task["stage"])
             state["effects"][request_id] = effect
             task["attempts"].append({"effect_id": request_id, "run_id": None, "directory": None,
                                      "consumed": False, "superseded": False})
@@ -345,6 +445,15 @@ class WorkflowController:
 
     def _import(self, state, task, result, *, actor, record=None, packet_hash=None):
         self._deps(state, task)
+        if result["outcome"] == "needs_revision":
+            cid = task.get("case_id") or f"escalation-{task['task_id']}-{len(task['attempts'])}"
+            case = state["cases"].setdefault(cid, {"case_id": cid, "feedback": [], "base_edition": state["current_edition"],
+                "route": None, "plans": [], "task_ids": [task["task_id"]], "outcome": None, "historical": False})
+            case.update(state="ROUTE_REQUIRED", escalation=deepcopy(result["context_requests"]), escalated=True)
+            task.update(state="BLOCKED", context_requests=deepcopy(result["context_requests"]), case_id=cid)
+            state["stages"][task["stage"]]["status"] = "BLOCKED"
+            record_event(state, "revision.escalated", actor="agent", case_id=cid, questions=result["context_requests"])
+            return
         if result["outcome"] == "needs_context":
             task.update(state="WAITING_CONTEXT", context_requests=result["context_requests"])
             state["stages"][task["stage"]]["status"] = "WAITING_CONTEXT"
@@ -356,6 +465,19 @@ class WorkflowController:
                       "run_id": record["run_id"] if record else None,
                       "thread_id": record.get("thread_id") if record else None, "packet_hash": packet_hash}
         if task["role"] == "designer":
+            case = state["cases"].get(task.get("case_id"))
+            if case and case.get("baseline_design"):
+                actual = compare(case["baseline_design"], payload)
+                base = state["editions"].get(case["base_edition"], {}).get("selection", {}).get("dependency_evidence", {})
+                changed = [sid for sid in set(base) | set(state["dependency_evidence"])
+                           if base.get(sid) != state["dependency_evidence"].get(sid)]
+                valid_scenes = {s["scene_id"] for s in payload["scenes"]}
+                if changed:
+                    actual["affected"] = sorted(set(actual["affected"]) | set(closure(payload, set(changed) & valid_scenes)))
+                    actual["unaffected"] = sorted(valid_scenes - set(actual["affected"]))
+                case["actual_diff"] = actual
+                if set(actual["affected"]) - set(case["plans"][-1]["affected"]):
+                    case["state"] = "IMPACT_REVIEW"
             intent = next(repo.get(r)["payload"] for r in task["dependencies"] if repo.get(r)["kind"] == "intent")
             project = repo.get(state["project_ref"])["payload"]
             objectives = {o["id"] for o in intent["objectives"]}
@@ -383,30 +505,118 @@ class WorkflowController:
             refs = [repo.publish(task["task_id"], ROLE_KIND[task["role"]], payload,
                                  task["dependencies"], **provenance)]
         task.update(state="REVIEW_REQUIRED", proposed=refs, context_requests=[], error=None)
+        capture = state["research"].get("permit")
+        if capture:
+            for ref in refs:
+                state["research"].setdefault("captured_refs", {})[digest(ref)] = capture["epoch"]
+        case = state["cases"].get(task.get("case_id"))
+        if case and case["state"] != "IMPACT_REVIEW":
+            case["state"] = "RESULT_REVIEW"
+        record_event(state, "artifact.proposed", actor=actor, task_id=task["task_id"],
+                     case_id=task.get("case_id"), refs=refs)
         stage = state["stages"][task["stage"]]
         stage.update(status="REVIEW_REQUIRED", proposed=refs)
 
     def _approve(self, state, task):
         task["state"] = "APPROVED"
+        if task["role"] == "creator" and state["research"].get("permit"):
+            for ref in task["proposed"]:
+                state["research"].setdefault("applied_refs", {})[digest(ref)] = state["research"]["permit"]["epoch"]
         for ref in task["proposed"]:
             state["approved_refs"][ref["artifact_id"]] = ref
         stage = state["stages"][task["stage"]]
+        if task["stage"] != "production":
+            old_refs = list(stage["approved"])
+            stage["approved"] = []
+            for ref in old_refs:
+                if state["approved_refs"].get(ref["artifact_id"]) == ref and ref not in task["proposed"]:
+                    state["approved_refs"].pop(ref["artifact_id"], None)
         stage["approved"].extend(r for r in task["proposed"] if r not in stage["approved"])
         if not all(state["tasks"][t]["state"] == "APPROVED" for t in stage["tasks"]):
+            self._edition(state)
             return
         stage["status"] = "APPROVED"
         project = state["project_ref"]
         if task["stage"] == "intent":
+            if task.get("case_id"):
+                self._invalidate(state, "design")
             state["cursor"] = "design"
-            self._task(state, "design", [project, *stage["approved"]])
+            next_task = self._task(state, "design", [project, *stage["approved"]])
+            if task.get("case_id"):
+                case = state["cases"][task["case_id"]]
+                state["stages"]["design"]["tasks"] = [next_task["task_id"]]
+                next_task.update(case_id=task["case_id"], feedback=deepcopy(case["feedback"]),
+                                 previous_proposal=case.get("baseline_design"))
+                case["task_ids"].append(next_task["task_id"])
         elif task["stage"] == "design":
             state["cursor"] = "production"
             repo = self.repo(state)
             intent_refs = state["stages"]["intent"]["approved"]
             style_design = [r for r in stage["approved"] if repo.get(r)["kind"] in {"style", "design"}]
+            if task.get("case_id"):
+                selected_ids = {repo.get(r)["payload"]["scene_id"] for r in stage["approved"]
+                                if repo.get(r)["kind"] == "scene_task"}
+                for tid in list(state["stages"]["production"]["tasks"]):
+                    old = state["tasks"][tid]
+                    if repo.get(old["scene_ref"])["payload"]["scene_id"] not in selected_ids:
+                        old["state"] = "SUPERSEDED"
+                        state["stages"]["production"]["tasks"].remove(tid)
+                        for old_ref in old["proposed"]:
+                            state["approved_refs"].pop(old_ref["artifact_id"], None)
             for ref in stage["approved"]:
                 if repo.get(ref)["kind"] == "scene_task":
-                    self._task(state, "production", [project, *intent_refs, *style_design, ref], scene_ref=ref)
+                    self._production_after_design(state, task, ref, [project, *intent_refs, *style_design, ref])
+        self._edition(state)
+        record_event(state, "approval.applied", actor="user", task_id=task["task_id"],
+                     case_id=task.get("case_id"), refs=task["proposed"])
+
+    def _production_after_design(self, state, design_task, ref, deps):
+        case = state["cases"].get(design_task.get("case_id"))
+        if not case:
+            self._task(state, "production", deps, scene_ref=ref)
+            return
+        repo = self.repo(state)
+        scene_id = repo.get(ref)["payload"]["scene_id"]
+        old_ids = case["baseline_production"]["tasks"]
+        old = next((state["tasks"][tid] for tid in old_ids if
+                    repo.get(state["tasks"][tid]["scene_ref"])["payload"]["scene_id"] == scene_id), None)
+        affected = set(case.get("actual_diff", {}).get("affected", case["plans"][-1]["affected"]))
+        # Intent changes always require fresh downstream review.
+        if case["route"]["stage"] == "intent":
+            affected.add(scene_id)
+        from .dependencies import reuse_consumption
+        consumption_proof = (reuse_consumption(repo, old, [*deps[:-1], old["scene_ref"]], state["effects"])
+                             if old and scene_id not in affected else {"confidence": "unknown"})
+        if consumption_proof["confidence"] == "unknown":
+            affected.add(scene_id)
+        if old and scene_id not in affected and old["state"] == "APPROVED":
+            for old_ref in [old["scene_ref"], *old["proposed"]]:
+                replacement_deps = [d for d in deps if d != ref]
+                if old_ref in old["proposed"]:
+                    replacement_deps.append(old["scene_ref"])
+                state["reuse_attestations"][digest(old_ref)] = {"schema_version": 1, "ref": deepcopy(old_ref),
+                    "payload_hash": old_ref["payload_hash"], "dependencies": replacement_deps,
+                    "case_id": case["case_id"], "actual_diff": deepcopy(case["actual_diff"])}
+                proof = state["reuse_attestations"][digest(old_ref)]
+                proof["consumption"] = deepcopy(consumption_proof)
+                proof["proof_hash"] = digest(proof)
+                state["approved_refs"][old_ref["artifact_id"]] = old_ref
+            # The current scene ref remains old with an exact attestation, not a mutated artifact.
+            state["stages"]["design"]["approved"] = [old["scene_ref"] if r == ref else r
+                                                       for r in state["stages"]["design"]["approved"]]
+            old.update(dependencies=[*deps[:-1], old["scene_ref"]],
+                       dependency_fingerprint=digest([*deps[:-1], old["scene_ref"]]))
+            return
+        if old:
+            old["state"] = "SUPERSEDED"
+            state["stages"]["production"]["tasks"] = [t for t in state["stages"]["production"]["tasks"] if t != old["task_id"]]
+            for old_ref in old["proposed"]:
+                state["approved_refs"].pop(old_ref["artifact_id"], None)
+            state["stages"]["production"]["approved"] = [r for r in state["stages"]["production"]["approved"]
+                                                         if r in state["approved_refs"].values()]
+        new = self._task(state, "production", deps, scene_ref=ref)
+        new.update(case_id=case["case_id"], feedback=deepcopy(case["feedback"]))
+        case["task_ids"].append(new["task_id"])
 
     def _perform(self, workflow_id, command_id):
         # A process-held nonblocking lock serializes effects even across two CLI invocations.
@@ -416,10 +626,50 @@ class WorkflowController:
 
     def _perform_locked(self, workflow_id, command_id):
         state = self.store.load(workflow_id)
+        command = state["commands"].get(command_id, {})
+        if command.get("action") == "release-management":
+            delivery.register(state, self.store.root, release=True)
         for effect in list(state["effects"].values()):
             if effect["command_id"] != command_id or effect["status"] in SETTLED:
                 continue
             task = state["tasks"][effect["task_id"]]
+            if effect["kind"] == "restore-asset":
+                try:
+                    from .production import restore_asset
+                    result = restore_asset(state["project_root"], effect, self.store.content(effect["result_checksum"]))
+                    with self.store.lock(workflow_id):
+                        latest = self.store.load(workflow_id)
+                        latest["effects"][effect["effect_id"]].update(status="applied", result=result)
+                        latest["generation"] += 1
+                        record_event(latest, "asset.restored", effect_id=effect["effect_id"], result=result)
+                        self.store.save(latest)
+                except Exception as exc:
+                    self._effect_error(workflow_id, effect["effect_id"], exc, terminal=True)
+                continue
+            if effect["kind"] == "delivery":
+                try:
+                    # A started non-idempotent render/export is reconciled by build evidence,
+                    # never blindly repeated after a crash.
+                    with self.store.lock(workflow_id):
+                        latest = self.store.load(workflow_id)
+                        started = latest["effects"][effect["effect_id"]].get("creation_started")
+                        if not started:
+                            latest["effects"][effect["effect_id"]].update(calling=True, creation_started=True)
+                            self.store.save(latest)
+                    result = (delivery.recover(self, state, effect) if started else delivery.perform(self, state, effect))
+                    with self.store.lock(workflow_id):
+                        latest = self.store.load(workflow_id)
+                        latest["effects"][effect["effect_id"]].update(status="applied", result=result, calling=False)
+                        latest["research"].setdefault("archive_errors", []).extend(result.get("archive_errors", []))
+                        if result["build"]["status"] != "success":
+                            latest["last_error"] = {"code": "delivery_failed", "message":
+                                "Delivery build failed: " + result["build"]["build_id"]}
+                        latest["generation"] += 1
+                        record_event(latest, "delivery.completed", result=result)
+                        self.store.save(latest)
+                except Exception as exc:
+                    self._effect_error(workflow_id, effect["effect_id"], exc, terminal=True)
+                continue
             if effect["kind"] == "dispatch":
                 if state["lifecycle"] != "ACTIVE":
                     continue
@@ -427,11 +677,16 @@ class WorkflowController:
                 request["policy"] = ExecutionPolicy(**request["policy"])
                 request = RunRequest(**request)
                 try:
+                    capture_epoch = telemetry.before_dispatch(self, state, effect)
                     with self.store.lock(workflow_id):
                         latest = self.store.load(workflow_id)
                         if latest["lifecycle"] != "ACTIVE":
                             continue
                         latest["effects"][effect["effect_id"]]["calling"] = True
+                        latest["effects"][effect["effect_id"]]["dispatch_started"] = True
+                        if capture_epoch:
+                            latest["effects"][effect["effect_id"]].update(capture_epoch=capture_epoch,
+                                binding_id=latest["research"]["binding"]["binding_id"])
                         self.store.save(latest)
                     handle = (self.runner.resume(request, effect["thread_ref"]) if effect["thread_ref"]
                               else self.runner.start(request))
@@ -475,7 +730,8 @@ class WorkflowController:
                                 latest["effects"][effect["effect_id"]]["proposal"] = proposal
                                 latest["tasks"][task["task_id"]]["production"] = proposal
                                 self.store.save(latest)
-                        result = adapter.preview(proposal)
+                        with delivery.scope(self, state) as capture:
+                            result = adapter.preview(proposal)
                     else:
                         result = adapter.apply(effect["proposal"])
                     with self.store.lock(workflow_id):
@@ -483,8 +739,11 @@ class WorkflowController:
                         live_task = latest["tasks"][task["task_id"]]
                         live_effect = latest["effects"][effect["effect_id"]]
                         live_effect.update(status="applied", result=result)
+                        record_event(latest, "effect.completed", effect_id=effect["effect_id"],
+                                     effect_kind=effect["kind"], result=result, task_id=task["task_id"])
                         if effect["kind"] == "preview":
                             live_task["production"] = result
+                            latest["research"].setdefault("archive_errors", []).extend(capture.get("archive_errors", []))
                         else:
                             if latest["lifecycle"] not in {"CANCELLING", "CANCELLED"}:
                                 self._approve(latest, live_task)
@@ -507,11 +766,13 @@ class WorkflowController:
             effect["status"] = "uncertain" if terminal else "prepared"
             effect["calling"] = False
             state["last_error"] = error
+            record_event(state, "effect.failed", effect_id=effect_id, effect_kind=effect["kind"], error=error)
             state["generation"] += 1
             self.store.save(state)
 
     def status(self, workflow_id):
         before = self.store.load(workflow_id)
+        operation_permit = telemetry.permit(before)
         for ref in before["approved_refs"].values():
             self._view(before).require(ref)
         unsubmitted = set()
@@ -543,6 +804,7 @@ class WorkflowController:
                 records[attempt["run_id"]] = self.runner.status(attempt["run_id"])
         with self.store.lock(workflow_id):
             state = self.store.load(workflow_id)
+            state["research"]["permit"] = operation_permit
             changed = False
             for task, attempt in self._active_attempts(state):
                 handle = discovered.get(attempt["effect_id"])
@@ -559,7 +821,15 @@ class WorkflowController:
                     continue
                 changed = True
                 attempt.update(consumed=True, runner_status=record["status"],
-                               result_hash=record.get("result_hash"))
+                               result_hash=record.get("result_hash"), usage=deepcopy(record.get("usage")))
+                public_record = {k: deepcopy(record.get(k)) for k in
+                    ("run_id", "thread_id", "status", "error", "result_hash", "usage", "research_capture")}
+                attempt["record"] = public_record
+                effect = state["effects"][attempt["effect_id"]]
+                allowed_capture = not operation_permit or effect.get("capture_epoch") == operation_permit["epoch"]
+                record_event(state, "run.terminal", actor="agent", capture=allowed_capture,
+                             task_id=task["task_id"], case_id=task.get("case_id"), record=public_record,
+                             request_id=attempt["effect_id"])
                 task["thread_ref"] = record.get("thread_id") or task["thread_ref"]
                 if attempt["superseded"] or state["lifecycle"] in {"CANCELLING", "CANCELLED"}:
                     task["state"] = "CANCELLED" if state["lifecycle"] != "ACTIVE" else "SUPERSEDED"
@@ -575,7 +845,13 @@ class WorkflowController:
                         raise WorkflowError("artifact_mismatch", "Runner result checksum changed")
                     validate_output(task["role"], result)
                     effect = state["effects"][attempt["effect_id"]]
-                    self._import(state, task, result, actor="agent", record=record, packet_hash=effect["packet_hash"])
+                    saved_permit = state["research"].get("permit")
+                    if saved_permit and effect.get("capture_epoch") != saved_permit["epoch"]:
+                        state["research"]["permit"] = None
+                    try:
+                        self._import(state, task, result, actor="agent", record=record, packet_hash=effect["packet_hash"])
+                    finally:
+                        state["research"]["permit"] = saved_permit
                 except Exception as exc:
                     task.update(state="FAILED", error={"code": getattr(exc, "code", "invalid_output"),
                                                        "message": str(exc)})
@@ -594,7 +870,14 @@ class WorkflowController:
             if changed:
                 state["generation"] += 1
                 self.store.save(state)
-        return self.summary(state)
+        result = self.summary(state)
+        if telemetry.service(state):
+            try:
+                result["research"]["capture"] = telemetry.sync(self, state)
+            except Exception as exc:
+                result["research"]["capture"] = {"content_ready": False, "error": {
+                    "code": getattr(exc, "code", "archive_failed"), "message": str(exc)}}
+        return result
 
     def summary(self, state):
         task = self._current(state)
@@ -612,12 +895,34 @@ class WorkflowController:
             allowed = ["resume", "cancel"]
         next_action = next((x for x in allowed if x not in {"pause", "cancel"}), "wait" if lifecycle == "ACTIVE" else lifecycle.lower())
         if "finish" in allowed:
-            next_action = "finish"
+            try:
+                self._delivery_guard(state)
+                next_action = "finish"
+            except WorkflowError:
+                allowed.remove("finish")
+                next_action = "review-revisions"
+        open_case = next((c for c in state["cases"].values() if c["state"] not in
+                         {"RESOLVED", "CANCELLED", "SUPERSEDED"}), None)
+        if lifecycle in {"ACTIVE", "COMPLETED"}:
+            allowed.extend(["submit-feedback", "rollback-plan", "research-bind"])
+            if state["research"].get("binding"):
+                allowed.extend(["research-sync", "research-unbind", "quality-report"])
+            if open_case:
+                recommended = {"ROUTE_REQUIRED": "route-revision", "IMPACT_REVIEW": "plan-revision",
+                    "RESULT_REVIEW": "review-result", "WORKING": "advance"}.get(open_case["state"], "review-revisions")
+                if open_case["task_ids"] and all(state["tasks"][t]["state"] == "APPROVED" for t in open_case["task_ids"]):
+                    recommended = "resolve-case"
+                allowed.extend(["route-revision", "plan-revision", "approve-plan", "resolve-case"])
+                next_action = recommended
         task_summary = deepcopy(task)
         if task_summary:
             preview = task_summary.get("production", {}).get("preview") if task_summary.get("production") else None
             task_summary["preview_hash"] = digest(preview) if preview else None
         return {"workflow_id": state["workflow_id"], "generation": state["generation"],
+                "cases": deepcopy(state["cases"]), "current_edition": state["current_edition"],
+                "editions": [{k: v for k, v in e.items() if k not in {"selection", "sources", "assembly"}}
+                             for e in state["editions"].values()], "rollback_plan": state["rollback_plan"],
+                "research": deepcopy(state["research"]), "event_sequence": len(state["events"]),
                 "lifecycle": lifecycle, "mode": state["mode"], "cursor": state["cursor"],
                 "next_action": next_action, "allowed_actions": allowed, "current_task": task_summary,
                 "stages": deepcopy(state["stages"]), "last_error": state["last_error"],

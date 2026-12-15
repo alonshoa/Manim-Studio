@@ -47,6 +47,22 @@ class ResearchJobs:
             fail('invalid_request')
         if not self.log.database.exists():
             fail('session_not_found')
+        if action in ('check', 'start'):
+            # Flush only already authorized evidence. No runner/render execution,
+            # and no workflow lock is held while SQLite snapshot pins are taken.
+            from manim_studio.research_workflow import WorkflowResearch
+            with self.log.connection() as preflight:
+                bindings = [json.loads(r[0]) for r in preflight.execute(
+                    'SELECT payload FROM workflow_bindings WHERE session_id=?', (payload.get('session_id'),))]
+            for binding in bindings:
+                from manim_studio.research_workflow_coverage import read_boundary
+                boundary = read_boundary(binding)
+                if boundary.get('boundary') != 'observed':
+                    continue
+                from manim_studio.agents.store import read_json
+                state = read_json(Path(binding['store']) / 'workflows' / binding['workflow_id'] / 'state.json')
+                bridge = WorkflowResearch(self.log.root)
+                bridge.reconcile_sealed(binding, state)
         try:
             with self.log.connection(timeout=1) as db:
                 mutation = action in ('check', 'start', 'cancel', 'reconcile')

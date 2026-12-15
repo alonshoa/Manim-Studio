@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from manim_studio.research_artifacts import observe_build
+from manim_studio.workflow_v2.delivery import observe_delivery
 
 import json
 import os
@@ -105,6 +106,7 @@ def command_for_entry(
     raise ValueError(f"unsupported renderer: {entry.renderer}")
 
 
+@observe_delivery
 @observe_build
 def render_scene(
     repo_root: Path | str,
@@ -259,6 +261,7 @@ def render_scene(
     )
 
 
+@observe_delivery
 @observe_build
 def build_deck(
     repo_root: Path | str,
@@ -371,6 +374,7 @@ def validate_deck_export(
     return normalized_format
 
 
+@observe_delivery
 @observe_build
 def export_deck(
     repo_root: Path | str,

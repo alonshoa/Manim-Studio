@@ -10,6 +10,7 @@ from manim_studio.agents.store import digest
 from .artifacts import ApprovalView
 from .contracts import FEEDBACK, ROLE_KIND, WorkflowError, arr, obj, payload_schema, validate
 from .role_skills import binding
+from .dependencies import consumption, project_payload
 
 ALLOWED = {"director": {"project", "intent"},
            "designer": {"project", "intent", "style", "design", "scene_task"},
@@ -74,12 +75,7 @@ class ContextBuilder:
             artifact = approvals.require(ref)
             if artifact["kind"] not in ALLOWED[selection.role]:
                 raise WorkflowError("role_access_denied", artifact["kind"])
-            content = artifact["payload"]
-            # Creator sees objective summary and scene continuity, not the entire upstream script.
-            if selection.role == "creator" and artifact["kind"] == "intent":
-                content = {"objectives": content["objectives"], "message": content["message"]}
-            if selection.role == "creator" and artifact["kind"] == "design":
-                content = {"scene_order": [s["scene_id"] for s in content["scenes"]]}
+            content = project_payload(selection.role, artifact["kind"], artifact["payload"])
             artifacts.append({"ref": ref, "kind": artifact["kind"], "payload": content})
             if selection.role == "creator" and artifact["kind"] == "scene_task":
                 for dependency in artifact["dependencies"]:
@@ -127,7 +123,8 @@ class ContextBuilder:
         components = [{"kind": a["kind"], "ref": a["ref"], "bytes": len(serialize(a).encode("utf-8"))}
                       for a in artifacts]
         return {"text": text, "packet": packet, "manifest": {
-            "builder_version": 1, "packet_hash": digest(text), "bytes_utf8": len(text.encode("utf-8")),
+            "builder_version": 2, "packet_hash": digest(text), "bytes_utf8": len(text.encode("utf-8")),
+            "consumption": consumption(artifacts, sources),
             "layer_bytes": {k: len(serialize(packet[k]).encode("utf-8"))
                             for k in ("global", "project", "task", "local_working", "optional")},
             "components": components, "omitted": omitted, "source_count": len(sources),

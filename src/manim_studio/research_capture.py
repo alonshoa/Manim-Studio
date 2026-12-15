@@ -322,6 +322,10 @@ class CodexCapture:
         self.db.execute('INSERT INTO capture_receipts VALUES (?,?,?)', (self.thread, key, event))
 
     def _event(self, kind, payload, *, actor='system', prompt=None, parent=None):
+        global_epoch = self.db.execute("SELECT value FROM config WHERE key='capture_epoch'").fetchone()
+        session_epoch = self.db.execute("SELECT capture_epoch FROM research_sessions WHERE session_id=?", (self.session,)).fetchone()
+        payload = dict(payload, source_epoch=(global_epoch[0] if global_epoch else '0') + ':' +
+                       (str(session_epoch[0]) if session_epoch else 'legacy'))
         return self.log._event(self.db, kind, self.session, payload, actor=actor,
                                prompt_id=prompt, parent_id=parent)
 
@@ -541,6 +545,7 @@ class CodexCapture:
                                    "AND type='model.responded'", (self.session,)).fetchall()
         fallback = next((r for r in reversed(existing) if not self._seen('fallback:' + r['id']) and (
             (p := json.loads(r['payload'])).get('source', {}).get('format') == 'stop_hook'
+            and p['source'].get('thread_id') == self.thread
             and p['source'].get('turn_id') == turn and p.get('text') == text)), None)
         if fallback and item.get('phase') != 'commentary':
             self._remember(key, fallback['id'])

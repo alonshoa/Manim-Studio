@@ -70,6 +70,16 @@ class ResearchLog:
                 db.execute("INSERT OR REPLACE INTO config VALUES ('managed_sessions','true')")
             previous = db.execute("SELECT value FROM config WHERE key='enabled'").fetchone()
             if previous is None or previous[0] != ('true' if enabled else 'false'):
+                from manim_studio.research_workflow_coverage import read_boundary
+                for bound in db.execute('SELECT id,payload FROM workflow_bindings').fetchall():
+                    value = json.loads(bound['payload'])
+                    if not enabled:
+                        value['end_boundary'] = read_boundary(value)
+                    else:
+                        active = db.execute('SELECT state FROM research_sessions WHERE session_id=?', (value['session_id'],)).fetchone()
+                        if active and active['state'] == 'active' and value['status'] != 'closed':
+                            value.pop('end_boundary', None)
+                    db.execute('UPDATE workflow_bindings SET payload=? WHERE id=?', (_json(value), bound['id']))
                 # Capture adapters must not backfill content produced while paused.
                 db.execute("INSERT INTO config VALUES ('capture_epoch','1') ON CONFLICT(key) "
                            "DO UPDATE SET value=CAST(value AS INTEGER)+1")

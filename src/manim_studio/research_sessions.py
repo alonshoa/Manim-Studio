@@ -176,8 +176,6 @@ class ResearchSessions:
             return self._status(db, session_id)
         if source['session_id']:
             raise ResearchSessionError('source_already_bound')
-        if db.execute('SELECT 1 FROM research_sources WHERE session_id=?', (session_id,)).fetchone():
-            raise ResearchSessionError('session_already_bound')
         if source['protocol_version'] not in range(3, SCHEMA_VERSION + 1):
             raise ResearchSessionError('unsupported_schema')
         from manim_studio.research_capture import CodexCapture
@@ -221,6 +219,14 @@ class ResearchSessions:
             return self._status(db, session_id)
         if row['state'] == 'finished':
             raise ResearchSessionError('session_finished')
+        from manim_studio.research_workflow_coverage import read_boundary
+        for bound in db.execute('SELECT id,payload FROM workflow_bindings WHERE session_id=?', (session_id,)).fetchall():
+            value = json.loads(bound['payload'])
+            if target != 'active':
+                value['end_boundary'] = read_boundary(value)
+            else:
+                value.pop('end_boundary', None)
+            db.execute('UPDATE workflow_bindings SET payload=? WHERE id=?', (_json(value), bound['id']))
         db.execute('UPDATE research_sessions SET state=?, revision=revision+1, '
                    'capture_epoch=capture_epoch+1, finished_at=? WHERE session_id=?',
                    (target, now() if target == 'finished' else None, session_id))

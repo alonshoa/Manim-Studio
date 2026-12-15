@@ -31,6 +31,8 @@ def locked(store, action):
 
 def execute(store: RunStore, run_id: str):
     record = locked(store, lambda: store.load(run_id))
+    from manim_studio.research_workflow import RunObserver
+    observer = RunObserver(store.root, record)
     directory = store.run_dir(run_id)
     request = read_json(directory / "request.json")
     policy = ExecutionPolicy(**request["policy"])
@@ -100,6 +102,7 @@ def execute(store: RunStore, run_id: str):
                     continue
                 log.write(line)
                 log.flush()
+                observer.event(line)
                 try:
                     event = json.loads(line.decode("utf-8"))
                     if not isinstance(event, dict) or not isinstance(event.get("type"), str):
@@ -165,6 +168,7 @@ def execute(store: RunStore, run_id: str):
                       finished_at=now(), exit_code=exit_code,
                       error={"code": failure[0], "message": failure[1]} if failure else None,
                       usage=usage)
+        observer.finish(directory, record)
         # Recovery commits this outcome if the worker dies before run.json is replaced.
         write_json(directory / "outcome.json", {key: value for key, value in record.items() if key not in {"worker"}})
         locked(store, lambda: store.save(record))

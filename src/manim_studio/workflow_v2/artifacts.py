@@ -91,14 +91,24 @@ class ArtifactRepository:
 
 
 class ApprovalView:
-    def __init__(self, repository, approved_refs):
+    def __init__(self, repository, approved_refs, attestations=None):
         self.repository, self.approved = repository, approved_refs
+        self.attestations = attestations or {}
 
     def require(self, ref):
         artifact = self.repository.get(ref)
         if self.approved.get(ref["artifact_id"]) != ref:
             raise WorkflowError("dependency_stale", f"Not currently approved: {ref['artifact_id']}")
-        for dep in artifact["dependencies"]:
+        attestation = self.attestations.get(digest(ref))
+        dependencies = artifact["dependencies"]
+        if attestation:
+            if attestation.get("schema_version") != 1 or attestation.get("proof_hash") != digest(
+                    {k: v for k, v in attestation.items() if k != "proof_hash"}):
+                raise WorkflowError("dependency_stale", "Reuse proof is missing or changed; review dependencies")
+            if attestation["ref"] != ref or attestation["payload_hash"] != artifact["payload_hash"]:
+                raise WorkflowError("dependency_stale", "Reuse attestation does not match artifact")
+            dependencies = attestation["dependencies"]
+        for dep in dependencies:
             self.require(dep)
         return artifact
 

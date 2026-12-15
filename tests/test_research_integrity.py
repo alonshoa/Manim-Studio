@@ -200,7 +200,8 @@ def test_migration_v6_backup_and_future_schema_rejection(research):
     with sqlite3.connect(backups[0]) as db:
         assert db.execute('PRAGMA user_version').fetchone()[0] == 6
     with log.connection() as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 7
+        from manim_studio.research_schema import VERSION
+        assert db.execute('PRAGMA user_version').fetchone()[0] == VERSION
         db.execute('PRAGMA user_version=99')
     with pytest.raises(ValueError, match='unsupported_schema'):
         jobs.dispatch('integrity', 'status', dict(session_id=session))

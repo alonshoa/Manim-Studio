@@ -4,6 +4,8 @@ from __future__ import annotations
 import ast
 import hashlib
 import subprocess
+import os
+import tempfile
 from pathlib import Path
 
 from manim_studio import staged_edits
@@ -12,6 +14,31 @@ from manim_studio.catalog import entry_target, validate_catalog
 from manim_studio.profiles import get_profile
 from .context import source_snapshot
 from .contracts import WorkflowError
+
+
+def restore_asset(root, effect, raw):
+    from manim_studio.research_files import read_project_file
+    root = Path(root).resolve()
+    path = root / effect["path"]
+    lock = RunStore(root / ".manim-studio/workflow-v2/project-lock")
+    with lock.lock():
+        before = hashlib.sha256(read_project_file(root, effect["path"], 100 * 1024**2)).hexdigest()
+        if before == effect["result_checksum"]:
+            return {"checksum": before, "reconciled": True}
+        if before != effect["base_checksum"] or hashlib.sha256(raw).hexdigest() != effect["result_checksum"]:
+            raise WorkflowError("effect_uncertain", "Asset differs from both rollback base and result")
+        fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".restore-")
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if hashlib.sha256(read_project_file(root, effect["path"], 100 * 1024**2)).hexdigest() != before:
+                raise WorkflowError("effect_uncertain", "Asset changed during staged restore")
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        return {"checksum": effect["result_checksum"], "reconciled": False}
 
 
 def file_hash(path):

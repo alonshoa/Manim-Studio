@@ -25,6 +25,29 @@ TEXT = {"type": "string", "minLength": 1}
 ID = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"}
 HASH = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
 REF = obj({"artifact_id": ID, "revision": {"type": "integer", "minimum": 1}, "payload_hash": HASH})
+CONFIDENCE = {"enum": ["declared", "verified", "unknown"]}
+DEPENDENCY_NODE = obj({"node_id": TEXT, "kind": {"enum": ["scene", "objective", "style", "narrative", "asset", "source"]},
+                       "fingerprint": HASH, "confidence": CONFIDENCE})
+DEPENDENCY_EDGE = obj({"consumer": TEXT, "dependency": TEXT,
+                       "kind": {"enum": ["objective", "asset", "source", "consumption"]}, "confidence": CONFIDENCE})
+CONSUMED_SELECTOR = obj({"ref": REF, "kind": TEXT,
+                        "selector": {"enum": ["whole", "objectives-and-message", "scene-order", "continuity"]},
+                        "fingerprint": HASH, "confidence": {"const": "verified"}})
+# Entity payloads retain extension fields for additive migration, while identity,
+# lifecycle, exact hashes and collections have explicit contracts.
+CASE_SCHEMA = {"type": "object", "required": ["case_id", "state", "feedback", "plans", "task_ids", "route", "outcome", "base_edition"],
+    "properties": {"case_id": ID, "state": {"enum": ["ROUTE_REQUIRED", "IMPACT_REVIEW", "APPROVED_TO_REVISE", "WORKING", "RESULT_REVIEW", "RESOLVED", "CANCELLED", "SUPERSEDED"]},
+                   "feedback": {"type": "array"}, "plans": {"type": "array"}, "task_ids": arr(ID),
+                   "route": {"type": ["object", "null"]}, "outcome": {"type": ["string", "null"]},
+                   "base_edition": {"type": ["string", "null"]}}}
+PLAN_SCHEMA = {"type": "object", "required": ["revision", "plan_hash", "generation", "approved", "affected", "unaffected", "unknown", "source_bases", "stage"],
+    "properties": {"revision": {"type": "integer", "minimum": 1}, "plan_hash": HASH, "generation": {"type": "integer", "minimum": 0},
+                   "approved": {"type": "boolean"}, "affected": arr(ID), "unaffected": arr(ID), "unknown": {"type": "array"},
+                   "source_bases": {"type": "object", "additionalProperties": HASH}, "stage": {"enum": ["intent", "design", "production"]}}}
+EDITION_SCHEMA = {"type": "object", "required": ["edition_id", "parent", "created_at", "content_hash", "selection", "sources", "assembly"],
+    "properties": {"edition_id": ID, "parent": {"type": ["string", "null"]}, "created_at": TEXT, "content_hash": HASH,
+                   "selection": {"type": "object"}, "sources": {"type": "object"}, "assembly": {"type": "object"},
+                   "assets": {"type": "object", "additionalProperties": HASH}}}
 QUESTION = obj({"id": ID, "question": TEXT, "blocking": {"type": "boolean"}})
 CHECK = obj({"id": ID, "criterion": TEXT, "evidence": arr(TEXT),
              "status": {"enum": ["not_checked", "reported_pass", "reported_fail"]}})
@@ -93,7 +116,7 @@ def output_schema(role: str):
     if role not in ROLE_KIND:
         raise WorkflowError("invalid_role", role)
     # All properties required, nullable proposal: compatible with strict provider schemas.
-    return obj({"outcome": {"enum": ["proposal", "needs_context"]},
+    return obj({"outcome": {"enum": ["proposal", "needs_context", "needs_revision"]},
                 "proposal": {"anyOf": [payload_schema(ROLE_KIND[role]), {"type": "null"}]},
                 "context_requests": arr(CONTEXT_REQUEST)})
 

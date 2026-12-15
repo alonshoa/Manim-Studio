@@ -135,15 +135,15 @@ class ResearchSessionTests(unittest.TestCase):
         self.assertEqual(messages[1]['prompt_id'], messages[0]['id'])
         self.assertEqual({e['session_id'] for e in messages}, {session['session_id']})
 
-    def test_source_cannot_be_rebound_and_session_has_one_thread(self):
+    def test_source_cannot_be_rebound_and_session_accepts_multiple_threads(self):
         a, b = self.create('A'), self.create('B')
         a, path = self.bind(a)
         source = self.manager.sources()['sources'][0]
         with self.assertRaisesRegex(ResearchSessionError, 'source_already_bound'):
             self.call('attach_source', session_id=b['session_id'], source_id=source['source_id'], expected_revision=b['revision'])
         _, other = self.observe('thread-b')
-        with self.assertRaisesRegex(ResearchSessionError, 'session_already_bound'):
-            self.call('attach_source', session_id=a['session_id'], source_id=other['source_id'], expected_revision=a['revision'])
+        attached = self.call('attach_source', session_id=a['session_id'], source_id=other['source_id'], expected_revision=a['revision'])
+        self.assertEqual(len(attached['sources']), 2)
 
     def test_parallel_research_and_pause_are_independent_and_private(self):
         a, pa = self.bind(self.create('A'), 'a')
@@ -273,15 +273,15 @@ class ResearchSessionTests(unittest.TestCase):
         self.assertGreater(status['capture'][0]['gap_count'], 0)
         self.assertTrue(any(e['type'] == 'capture.gap' and e['payload']['code'] == 'collection_boundary_skipped_bytes' for e in self.events()))
 
-    def test_real_legacy_schema_adoption_cannot_accept_second_source(self):
+    def test_real_legacy_schema_adoption_accepts_second_source_without_rebinding_first(self):
         path, source = self.observe()
         # Emulate a v2 ledger: the old adapter had no research_sources registry.
         with self.log.connection() as db:
             db.execute('DELETE FROM research_sources')
         s = self.call('adopt_legacy', session_id=source['session_id'], title='Legacy', topic='Topic')
         _, other = self.observe('other-thread')
-        with self.assertRaisesRegex(ResearchSessionError, 'session_already_bound'):
-            self.call('attach_source', session_id=s['session_id'], source_id=other['source_id'], expected_revision=s['revision'])
+        attached = self.call('attach_source', session_id=s['session_id'], source_id=other['source_id'], expected_revision=s['revision'])
+        self.assertEqual({source['thread_id'], other['thread_id']}, {r['thread_id'] for r in attached['sources']})
 
     def test_explicit_empty_rpc_context_does_not_use_stale_environment(self):
         from manim_studio.authoring_sessions import AuthoringSessionController

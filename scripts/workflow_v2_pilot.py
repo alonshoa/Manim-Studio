@@ -18,6 +18,7 @@ def main():
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--mode", choices=("guided", "flexible"))
     parser.add_argument("--model")
+    parser.add_argument("--joint", action="store_true", help="Scaffold a two-target Slide pilot for joint #41/#43 review")
     args = parser.parse_args()
     directory = args.directory.resolve()
     if args.action == "init":
@@ -36,6 +37,18 @@ def main():
             "    source_path: scenes/smoke.py\n    class_name: FixtureScene\n"
             "    base_scene_type: Scene\n    renderer: manim\n    language: en\n",
             encoding="utf-8", newline="\n")
+        if args.joint:
+            for name, class_name in (("smoke", "FixtureScene"), ("other", "OtherScene")):
+                (project / f"scenes/{name}.py").write_text(
+                    f"from manim_slides import Slide\n\nclass {class_name}(Slide):\n"
+                    "    def construct(self):\n        self.wait(0.1)\n        self.next_slide()\n",
+                    encoding="utf-8", newline="\n")
+            (project / "catalog/scenes.yaml").write_text(
+                "version: 1\nscenes:\n" + "".join(
+                    f"  - deck_id: demo\n    scene_id: {name}\n    source_path: scenes/{name}.py\n"
+                    f"    class_name: {class_name}\n    base_scene_type: Slide\n    renderer: manim-slides\n    language: he\n"
+                    for name, class_name in (("smoke", "FixtureScene"), ("other", "OtherScene"))),
+                encoding="utf-8", newline="\n")
         request = {"name": "Workflow skill integration pilot", "root": str(project),
                    "language": "en", "format": "manim", "catalog_path": "catalog/scenes.yaml",
                    "mode": args.mode, "targets": ["demo/smoke"],
@@ -45,9 +58,20 @@ def main():
                               "The intent is recognizing position change. All details are supplied; "
                               "do not ask nonessential questions. Keep the brief concise.",
                    "constraints": ["Use ordinary Manim Scene and Dot", "No extra targets", "No text or external assets"]}
+        if args.joint:
+            request.update(name="Joint revisions and research pilot", language="he", format="manim-slides",
+                targets=["demo/smoke", "demo/other"],
+                request="A short Hebrew teaching deck for beginners: explain addition by one as moving one step right "
+                        "on a number line, then connect the picture to 3+1=4. Use two separate scene files, "
+                        "FixtureScene/demo/smoke and OtherScene/demo/other. Make the second scene independently "
+                        "reviewable, with no hidden source dependencies. Keep the seven-section brief concise. "
+                        "Preserve Slide subclasses and explicit next_slide boundaries. No external assets.",
+                constraints=["Two existing targets only", "Hebrew RTL and mathematics must be reviewed", "No external assets"])
         controller = WorkflowController(directory / "store")
         result = controller.start(request, model=args.model, command_id="pilot-start")
-        write_json(directory / "pilot.json", {"workflow_id": result["workflow_id"], "store": str(directory / "store")})
+        write_json(directory / "pilot.json", {"workflow_id": result["workflow_id"], "store": str(directory / "store"),
+                   "joint": args.joint, "mode": args.mode, "research_enabled": False,
+                   "suggested_invocation_budget": 12 if args.joint else None})
     else:
         pilot = read_json(directory / "pilot.json")
         controller = WorkflowController(pilot["store"])
@@ -65,6 +89,9 @@ def main():
                   "task_state": task["state"] if task else None, "next_action": result["next_action"],
                   "refs_file": str(review / "refs.json"), "last_error": result["last_error"],
                   "task_error": task["error"] if task else None}
+        result.update(current_edition=state["current_edition"], cases=state["cases"],
+                      invocation_count=sum(len(t["attempts"]) for t in state["tasks"].values()),
+                      research=controller.status(pilot["workflow_id"])["research"])
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

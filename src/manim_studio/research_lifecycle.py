@@ -65,16 +65,17 @@ def start(root: Path, *, title: str, topic: str, thread_id: str | None = None):
     if session is None:
         session = sessions.dispatch('create', {'title': title, 'topic': topic,
                                               'request_id': _request()})
-    if not session['sources']:
+    if not session['sources'] or (thread_id and not any(s['thread_id'] == thread_id for s in session['sources'])):
         session, issue = _attach(sessions, session, thread_id)
         if issue:
             return {'status': 'ACTION_REQUIRED', 'session_id': session['session_id'],
                     'capture_ready': False, 'capture_verified': False, 'next_action': issue}
     capture = CodexCapture(root).status()
-    threads = [t for t in capture['threads'] if t['session_id'] == session['session_id']]
+    threads = [t for t in capture['threads'] if t['session_id'] == session['session_id']
+               and (thread_id is None or t['thread_id'] == thread_id)]
     counts = session['counts']
-    verified = bool(threads and counts.get('prompt.recorded', 0)
-                    and counts.get('model.responded', 0))
+    from manim_studio.research_workflow import operator_coverage
+    verified = any(operator_coverage(root, session['session_id'], t['thread_id'])['verified'] for t in threads)
     return {'status': 'READY' if verified else 'ACTION_REQUIRED',
             'session_id': session['session_id'], 'capture_ready': bool(threads),
             'capture_verified': verified,

@@ -17,7 +17,9 @@ ROLE_INSTRUCTIONS = {
                 "Specify continuity. Do not write code or patches.",
     "creator": "Implement only this approved scene task. Return the complete proposed Python source, "
                "with the exact supplied source path and base SHA256. Preserve identifiers and beat conventions. "
-               "No direct writes. Python services will validate, render and apply after user approval.",
+               "No direct writes. Python services will validate, render and apply after user approval. "
+               "If the approved design or intent must change, return needs_revision with null proposal "
+               "and blocking context_requests explaining the target stage and reason. Never change upstream contracts in code.",
 }
 
 
@@ -36,7 +38,7 @@ def binding(role, mode):
         raw = path.read_bytes()
         documents.append({"path": f"{name}/{file}", "sha256": hashlib.sha256(raw).hexdigest(),
                           "text": raw.decode("utf-8")})
-    manifest = {"role": role, "skill": name, "adapter_version": 1, "mode": mode,
+    manifest = {"role": role, "skill": name, "adapter_version": 2, "mode": mode,
                 "source": "project-snapshot:2026-12-13", "output_schema_hash": digest(output_schema(role)),
                 "documents": [{k: d[k] for k in ("path", "sha256")} for d in documents]}
     return {"manifest": manifest, "fingerprint": digest(manifest), "documents": documents,
