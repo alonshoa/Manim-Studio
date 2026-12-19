@@ -1,8 +1,8 @@
 # Experimental agent runner (Workflow v2, issue #35)
 
-Workflow v2 is opt-in. The runner launches independent Codex CLI threads, resumes
+New authoring defaults to V2; see [version selection](workflow-v2-defaults-stage7-he.md). The runner launches independent Codex CLI threads, resumes
 only a recorded task's thread, and transfers explicitly selected JSON artifacts.
-The existing Studio authoring, MCP, rendering and research paths do not invoke it.
+Starting a workflow does not launch a model until explicitly advanced. Standalone rendering and research keep their behavior.
 
 ## Requirements
 

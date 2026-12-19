@@ -1,6 +1,9 @@
 Manim Studio
 ============
 
+New authoring defaults to **Workflow V2** with explicit Guided/Flexible selection.
+See [authoring setup and explicit V1 selection](docs/workflows/workflow-v2-defaults-stage7-he.md).
+
 Manim Studio is a local, reproducible workspace for building educational
 presentations, animations, and interactive slide decks with Manim Community and
 Manim Slides.

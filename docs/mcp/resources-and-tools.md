@@ -92,8 +92,11 @@ Other formats return `unsupported`; mixed decks return `unsupported_deck`.
 
 ## Movie Session Tools
 
-`start_movie_session` creates a registered empty-slate scene and initializes
-controller-owned authoring state.
+`start_movie_session` defaults to specialization V2 and requires `project`, explicit
+`mode`, `model` and `command_id`. It returns a `workflow_id`; continue with `studio workflow`
+or the workflow RPC transport. See [setup](../workflows/workflow-v2-defaults-stage7-he.md).
+Set `workflow_version: 1` explicitly to create a registered empty-slate scene and
+controller-owned legacy authoring state. Existing session tools below retain their behavior.
 
 `propose_movie_step` stages a small addon against the session target. The
 canonical source remains unchanged.

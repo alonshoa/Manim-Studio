@@ -1,7 +1,7 @@
 # Workflow v2: revisions and research
 
 This is the local implementation of the [joint #41/#43 design](../design/workflow-v2-41-43-revisions-research-he.md).
-The workflow remains opt-in. A real teaching pilot and user review are still
+New authoring now defaults to V2; see [version selection](workflow-v2-defaults-stage7-he.md). A real teaching pilot and user review are still
 required before closing either issue. Automated fixtures are not evidence of
 teaching quality or of capture of an actual operator conversation.
 

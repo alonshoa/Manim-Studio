@@ -1,0 +1,254 @@
+{
+  "head": "2d1d8d0ed81094aa4e6a3dd3b9e45de67d465d1a",
+  "branch": "codex/workflow-v2-contracts-controller",
+  "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "sources": [
+    {
+      "group": "director-v01",
+      "root": "C:\\repos\\Manim-Studio-Research\\.agents\\skills\\manim-studio-director",
+      "documents": [
+        {
+          "path": "references\\directorial-brief.md",
+          "sha256": "5b9a67f7141809ebdfd188346e27f20556c9aceba521d0b17275af011e60b07a",
+          "bytes": 3184
+        },
+        {
+          "path": "references\\intent-model.md",
+          "sha256": "c54d06d1d1d6c9ad588746e1d4862ea5d64fbbb4215dd548d20d57c42f6ab265",
+          "bytes": 2492
+        },
+        {
+          "path": "references\\interaction-policy.md",
+          "sha256": "440882ddd477f41b042181722da31a533c67acb3be6e48d17c4cbdb08eb1bfca",
+          "bytes": 4280
+        },
+        {
+          "path": "references\\pilot.md",
+          "sha256": "c29c1564d1468b98c879b9344bbfa7ce5c352c5e133c5ad542a5c6029f780c60",
+          "bytes": 5938
+        },
+        {
+          "path": "SKILL.md",
+          "sha256": "d635b727acd505a2e2a2f2f857ecd9abdc875a415301d791dc9f17ddbbc4eaa5",
+          "bytes": 5329
+        }
+      ]
+    },
+    {
+      "group": "didactics-v01",
+      "root": "C:\\repos\\Manim-Studio-Research\\.agents\\skills\\manim-studio-didactics",
+      "documents": [
+        {
+          "path": "references\\didactic-brief.md",
+          "sha256": "5f99e260937b809ee14ab4d1151da86b9a38860849bf5a554b4fd796305a03cf",
+          "bytes": 2039
+        },
+        {
+          "path": "references\\pilot-cases.md",
+          "sha256": "8062744a84d39eb5d3cc605bf6e1cbd5f32d0155fc031558a8ceab52b95e2edb",
+          "bytes": 3136
+        },
+        {
+          "path": "SKILL.md",
+          "sha256": "be07f5a2402046c60f26712546c2ba0dc8c7b2a1f81aab5e5cd5411c6367759f",
+          "bytes": 6251
+        }
+      ]
+    },
+    {
+      "group": "planner-local",
+      "root": "C:\\Users\\shoaa\\.codex\\skills\\scene-planner",
+      "documents": [
+        {
+          "path": "references\\director-interview.md",
+          "sha256": "b6565f0ed27a9fe1d0303447085577fba83337295905677dd6dace8659d5952a",
+          "bytes": 3508
+        },
+        {
+          "path": "references\\manim-studio-handoff.md",
+          "sha256": "e54c51ea85f7d0fefb55c9eb749b023bb1391824931fdf1e6e84474904a815fc",
+          "bytes": 2792
+        },
+        {
+          "path": "references\\scene-brief-template.md",
+          "sha256": "67711ab25c20186182948b7622f3afa222d07284282409dc0ba779a28a2be921",
+          "bytes": 2774
+        },
+        {
+          "path": "SKILL.md",
+          "sha256": "5947c26aafeedc58efca134f3b4f56f2d45b00e19ceee3f3dd19359b2fda3859",
+          "bytes": 3596
+        }
+      ]
+    },
+    {
+      "group": "creator-project",
+      "root": "C:\\repos\\Manim-Studio\\.agents\\skills\\manim-studio-creator",
+      "documents": [
+        {
+          "path": "references\\flexible.md",
+          "sha256": "e748749c5b2836a5346c2ca639382ba2a40abbcd4a294b1a4ecbcc631efcd26d",
+          "bytes": 574
+        },
+        {
+          "path": "references\\guided.md",
+          "sha256": "8b2ca08a12373687c73c46929e6b5e05d70ab3b412427d83ede5ab2532a7351b",
+          "bytes": 758
+        },
+        {
+          "path": "SKILL.md",
+          "sha256": "b6799bbb454e240d389ddc9d8b9f95926f38d4ccd4e2a25e0141176723841d5f",
+          "bytes": 2808
+        }
+      ]
+    },
+    {
+      "group": "packaged",
+      "root": "C:\\repos\\Manim-Studio\\src\\manim_studio\\workflow_v2\\resources",
+      "documents": [
+        {
+          "path": "manim-studio-creator\\references\\flexible.md",
+          "sha256": "e748749c5b2836a5346c2ca639382ba2a40abbcd4a294b1a4ecbcc631efcd26d",
+          "bytes": 574
+        },
+        {
+          "path": "manim-studio-creator\\references\\guided.md",
+          "sha256": "8b2ca08a12373687c73c46929e6b5e05d70ab3b412427d83ede5ab2532a7351b",
+          "bytes": 758
+        },
+        {
+          "path": "manim-studio-creator\\SKILL.md",
+          "sha256": "b6799bbb454e240d389ddc9d8b9f95926f38d4ccd4e2a25e0141176723841d5f",
+          "bytes": 2808
+        },
+        {
+          "path": "README.md",
+          "sha256": "0dd15750a134b1fcdc8f4bcee370bb0928bb5a82a9fe9d0f07f27dd70d95ada6",
+          "bytes": 1239
+        },
+        {
+          "path": "scene-planner\\references\\director-interview.md",
+          "sha256": "b6565f0ed27a9fe1d0303447085577fba83337295905677dd6dace8659d5952a",
+          "bytes": 3508
+        },
+        {
+          "path": "scene-planner\\references\\manim-studio-handoff.md",
+          "sha256": "e54c51ea85f7d0fefb55c9eb749b023bb1391824931fdf1e6e84474904a815fc",
+          "bytes": 2792
+        },
+        {
+          "path": "scene-planner\\references\\scene-brief-template.md",
+          "sha256": "67711ab25c20186182948b7622f3afa222d07284282409dc0ba779a28a2be921",
+          "bytes": 2774
+        },
+        {
+          "path": "scene-planner\\SKILL.md",
+          "sha256": "5947c26aafeedc58efca134f3b4f56f2d45b00e19ceee3f3dd19359b2fda3859",
+          "bytes": 3596
+        }
+      ]
+    }
+  ],
+  "director_v02": "not_located",
+  "research_capture": "not_started_by_this_task",
+  "baseline_packet_examples": {
+    "designer": {
+      "file": ".manim-studio\\specialization-baseline\\packets\\designer.json",
+      "packet_hash": "3fad3e7d6fcfb698d137b6aa21da74b1358ae68dacf2127217579656473baa98",
+      "bytes_utf8": 16976,
+      "layer_bytes": {
+        "global": 15183,
+        "project": 444,
+        "task": 1037,
+        "local_working": 82,
+        "optional": 2
+      },
+      "documents": [
+        {
+          "path": "scene-planner/SKILL.md",
+          "sha256": "5947c26aafeedc58efca134f3b4f56f2d45b00e19ceee3f3dd19359b2fda3859"
+        },
+        {
+          "path": "scene-planner/references/director-interview.md",
+          "sha256": "b6565f0ed27a9fe1d0303447085577fba83337295905677dd6dace8659d5952a"
+        },
+        {
+          "path": "scene-planner/references/scene-brief-template.md",
+          "sha256": "67711ab25c20186182948b7622f3afa222d07284282409dc0ba779a28a2be921"
+        },
+        {
+          "path": "scene-planner/references/manim-studio-handoff.md",
+          "sha256": "e54c51ea85f7d0fefb55c9eb749b023bb1391824931fdf1e6e84474904a815fc"
+        }
+      ],
+      "source_count": 0,
+      "evidence_kind": "deterministic scripted-runner test, not actual model"
+    },
+    "director": {
+      "file": ".manim-studio\\specialization-baseline\\packets\\director.json",
+      "packet_hash": "234263544cc8c17bf588f34c10dc14218d0bce9d2f73ff4a1daff4b6392a9724",
+      "bytes_utf8": 15888,
+      "layer_bytes": {
+        "global": 15130,
+        "project": 444,
+        "task": 2,
+        "local_working": 82,
+        "optional": 2
+      },
+      "documents": [
+        {
+          "path": "scene-planner/SKILL.md",
+          "sha256": "5947c26aafeedc58efca134f3b4f56f2d45b00e19ceee3f3dd19359b2fda3859"
+        },
+        {
+          "path": "scene-planner/references/director-interview.md",
+          "sha256": "b6565f0ed27a9fe1d0303447085577fba83337295905677dd6dace8659d5952a"
+        },
+        {
+          "path": "scene-planner/references/scene-brief-template.md",
+          "sha256": "67711ab25c20186182948b7622f3afa222d07284282409dc0ba779a28a2be921"
+        },
+        {
+          "path": "scene-planner/references/manim-studio-handoff.md",
+          "sha256": "e54c51ea85f7d0fefb55c9eb749b023bb1391824931fdf1e6e84474904a815fc"
+        }
+      ],
+      "source_count": 0,
+      "evidence_kind": "deterministic scripted-runner test, not actual model"
+    },
+    "creator": {
+      "file": ".manim-studio\\specialization-baseline\\packets\\creator.json",
+      "packet_hash": "7706f32c1adc3da2573ff7dd6f4d978d717524fde159bfd51b9e319ee96c1795",
+      "bytes_utf8": 8092,
+      "layer_bytes": {
+        "global": 5546,
+        "project": 444,
+        "task": 1570,
+        "local_working": 299,
+        "optional": 2
+      },
+      "documents": [
+        {
+          "path": "manim-studio-creator/SKILL.md",
+          "sha256": "b6799bbb454e240d389ddc9d8b9f95926f38d4ccd4e2a25e0141176723841d5f"
+        },
+        {
+          "path": "manim-studio-creator/references/guided.md",
+          "sha256": "8b2ca08a12373687c73c46929e6b5e05d70ab3b412427d83ede5ab2532a7351b"
+        }
+      ],
+      "source_count": 1,
+      "evidence_kind": "deterministic scripted-runner test, not actual model"
+    }
+  },
+  "selected_director": {
+    "source_version": "0.1",
+    "group": "director-v01",
+    "selection_authority": "explicit user reply to source-location question",
+    "reply": "use V1 (Director skill in the question context)",
+    "workflow_version": 2,
+    "v02_status": "not_located",
+    "fallback": false
+  }
+}

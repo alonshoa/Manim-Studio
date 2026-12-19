@@ -1,8 +1,15 @@
 # Experimental skill-based workflow
 
-Workflow v2 is opt-in: existing authoring, rendering, project initialization and
-MCP commands keep their existing behavior. `studio workflow` connects the #35
+New authoring defaults to specialization V2; see [version selection and setup](workflow-v2-defaults-stage7-he.md).
+Existing stored sessions keep their contracts; standalone rendering and validation keep their behavior. `studio workflow` connects the #35
 runner to versioned artifacts and three explicit approval loops.
+
+The walkthrough below describes the historical `legacy-v1` contract bundle used by
+the pilot harness. Its controller API remains compatible. New specialization
+workflows add the didactic/visual split, approved registration and explicit
+`start-production`; follow the current [setup](workflow-v2-defaults-stage7-he.md),
+[Designer](workflow-v2-designer-stage4-he.md), [registration](workflow-v2-registration-stage5-he.md)
+and [Creator](workflow-v2-creator-stage6-he.md) guides for those transitions.
 
 ## Requirements and role skills
 

@@ -184,11 +184,17 @@ Accepted proposals are recorded in a `.steps.json` file beside the source. See
 
 ## `studio authoring`
 
-Run the controller-backed interactive authoring workflow used by CLI, MCP, and
-the VS Code extension.
+New authoring defaults to specialization V2 with explicit mode, model, project JSON and command ID:
 
 ```bash
-studio authoring start --title "Vector Movie" --deck-id vector_movie
+studio authoring start --mode guided --model <model> --request-file project.json --command-id start-001 --json
+```
+
+See [project setup and continuation commands](../workflows/workflow-v2-defaults-stage7-he.md).
+For legacy interactive authoring, select V1 explicitly; existing session commands retain their behavior:
+
+```bash
+studio authoring start --workflow-version 1 --title "Vector Movie" --deck-id vector_movie
 studio authoring list
 studio authoring status <session-id>
 studio authoring append <session-id> --title "Show title" --body "title = Text('Vector')"

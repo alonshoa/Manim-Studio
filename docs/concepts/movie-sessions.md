@@ -1,5 +1,10 @@
 # Movie Sessions
 
+This page describes the low-level empty-slate resource and legacy live sessions.
+New orchestrated authoring defaults to [Workflow V2](../workflows/workflow-v2-defaults-stage7-he.md).
+For MCP legacy live authoring, select `workflow_version: 1` explicitly; `studio session start`
+below remains a low-level resource command.
+
 Movie sessions are the interactive-authoring workflow for building a scene from
 an empty slate with small accepted additions.
 

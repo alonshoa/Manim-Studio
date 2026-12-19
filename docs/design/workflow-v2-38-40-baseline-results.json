@@ -1,0 +1,35 @@
+{
+  "head": "2d1d8d0ed81094aa4e6a3dd3b9e45de67d465d1a",
+  "evidence_kind": "deterministic baseline tests; no real model pilot",
+  "suites": [
+    {
+      "suite": "entry",
+      "junit_path": ".manim-studio\\specialization-baseline\\entry.xml",
+      "tests": 70,
+      "failures": 1,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 13.062,
+      "failed_cases": [
+        {
+          "class": "tests.test_project_builder.ProjectBuilderTests",
+          "name": "test_generated_clients_receive_identical_canonical_skill_and_explicit_mode_gate",
+          "message": "AssertionError: b'---\\r\\nname: manim-studio-creator\\r\\ndescript[2809 chars]\\r\\n' != b'---\\nname: manim-studio-creator\\ndescription:[2759 chars]w.\\n'"
+        }
+      ]
+    },
+    {
+      "suite": "workflow",
+      "junit_path": ".manim-studio\\specialization-baseline\\workflow.xml",
+      "tests": 119,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 345.111,
+      "failed_cases": []
+    }
+  ],
+  "tests_total": 189,
+  "full_repository_suite": false,
+  "source_changes": false
+}
