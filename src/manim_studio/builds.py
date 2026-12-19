@@ -122,6 +122,13 @@ def render_scene(
     root = Path(repo_root).resolve()
     root_builds = _resolve_builds_root(root, builds_root)
     build_id = create_build_id("scene", entry_target(entry))
+    # Manim opens its FFmpeg concat list with ordinary Windows file APIs.
+    # Keep isolated nested previews below MAX_PATH; metadata retains the target.
+    concat_path = (root_builds / build_id / "smoke" / "media" / "videos" /
+                   Path(entry.source_path).stem / "1080p60" / "partial_movie_files" /
+                   entry.class_name / "partial_movie_file_list.txt")
+    if os.name == "nt" and len(str(concat_path)) >= 250:
+        build_id = "r-" + uuid4().hex[:12]
     build_dir = root_builds / build_id
     media_dir = build_dir / "media"
     smoke_media_dir = build_dir / "smoke" / "media"

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from manim_studio.builds import (
     ExportDeckError,
@@ -16,6 +18,17 @@ from manim_studio.builds import (
 )
 from manim_studio.catalog import CatalogEntry
 from manim_studio.profiles import get_profile
+
+
+def test_windows_long_render_paths_use_compact_build_ids(tmp_path, monkeypatch):
+    import manim_studio.builds as builds
+    write_scene_files(tmp_path)
+    monkeypatch.setattr(builds, "os", SimpleNamespace(name="nt", environ=os.environ, pathsep=os.pathsep))
+    monkeypatch.setattr(builds, "create_build_id", lambda *_: "long-" + "x" * 180)
+    result = builds.render_scene(tmp_path, manim_entry(), get_profile("draft"), runner=FakeRunner(returncode=0))
+    assert result.status == "success"
+    assert result.build_id.startswith("r-") and len(result.build_id) == 14
+    assert read_json(result.build_dir / "result.json")["target"] == "demo/intro"
 
 
 class BuildServiceTests(unittest.TestCase):
