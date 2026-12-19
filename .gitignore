@@ -66,3 +66,6 @@ build/
 
 # Generated local verification reports
 /validation/
+
+# Local stage-9 pilot evidence is delivered as a separate frozen ZIP.
+/output/pilots/binary-search-java-stage9/
