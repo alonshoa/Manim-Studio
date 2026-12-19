@@ -47,6 +47,7 @@ class MovieSessionTests(unittest.TestCase):
         with MovieFixture() as fixture, fake_manim_module():
             context = fixture.context()
             started = services.start_movie_session(
+                workflow_version=1,
                 title="My Movie",
                 deck_id="story",
                 scene_id="scratch",
@@ -96,6 +97,7 @@ class MovieSessionTests(unittest.TestCase):
         with MovieFixture() as fixture:
             context = fixture.context()
             started = services.start_movie_session(
+                workflow_version=1,
                 title="My Movie",
                 deck_id="story",
                 scene_id="scratch",

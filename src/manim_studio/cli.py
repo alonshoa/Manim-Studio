@@ -810,9 +810,25 @@ def run_authoring_start(
     repo_root: Path | str | None = None,
     catalog_path: Path | str | None = None,
     json_output: bool = False,
+    workflow_version: int = 2, mode: str | None = None, model: str | None = None,
+    request_file: str | None = None, command_id: str | None = None, reasoning: str = "medium",
 ) -> int:
     from manim_studio.authoring_sessions import AuthoringSessionError
     from manim_studio.movie_sessions import MovieSessionError
+    from manim_studio.workflow_v2.contracts import WorkflowError
+
+    if workflow_version == 2:
+        from manim_studio.authoring_entry import start_v2
+        try:
+            project = json.loads(Path(request_file).read_text(encoding="utf-8")) if request_file else None
+            data = start_v2(_repo_root(repo_root), project=project, mode=mode, model=model,
+                            command_id=command_id, catalog_path=catalog_path or DEFAULT_CATALOG_PATH, reasoning=reasoning)
+        except (WorkflowError, OSError, ValueError, KeyError) as exc:
+            return _print_authoring_error(exc, json_output)
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0
+    if workflow_version != 1:
+        return _print_authoring_error(WorkflowError("unsupported_version", "Select workflow version 1 or 2"), json_output)
 
     try:
         data = _authoring_controller(repo_root, catalog_path).start_session(
@@ -822,6 +838,7 @@ def run_authoring_start(
             class_name=class_name,
             language=language,
         )
+        data["workflow_version"] = 1
     except (AuthoringSessionError, MovieSessionError) as exc:
         return _print_authoring_error(exc, json_output)
     _print_authoring_response(data, json_output)
@@ -1497,6 +1514,13 @@ def build_parser() -> argparse.ArgumentParser:
     authoring_start_parser.add_argument("--repo-root", default=None)
     authoring_start_parser.add_argument("--catalog", default=DEFAULT_CATALOG_PATH)
     authoring_start_parser.add_argument("--json", action="store_true")
+    authoring_start_parser.add_argument("--workflow-version", type=int, choices=(1, 2), default=2,
+                                       help="Authoring version (default: 2); select 1 for legacy live sessions")
+    authoring_start_parser.add_argument("--mode", choices=("guided", "flexible"), help="Explicit user selection; required for V2")
+    authoring_start_parser.add_argument("--model", help="Explicit model; required for V2")
+    authoring_start_parser.add_argument("--request-file", help="Project/2 request JSON; required for V2")
+    authoring_start_parser.add_argument("--command-id", help="Idempotent start identifier; required for V2")
+    authoring_start_parser.add_argument("--reasoning", default="medium")
 
     authoring_status_parser = authoring_subparsers.add_parser(
         "status",
@@ -1796,6 +1820,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             repo_root=args.repo_root,
             catalog_path=args.catalog,
             json_output=args.json,
+            workflow_version=args.workflow_version, mode=args.mode, model=args.model,
+            request_file=args.request_file, command_id=args.command_id, reasoning=args.reasoning,
         )
 
     if args.command == "authoring" and args.authoring_command == "status":

@@ -1,4 +1,4 @@
-"""Minimal explicit operator interface; no default invocation of workflow v2."""
+"""Operator interface for the default V2 authoring workflow."""
 from __future__ import annotations
 
 import json
@@ -14,10 +14,13 @@ ACTIONS = ("status", "advance", "approve", "revise", "reject", "pause", "resume"
            "recover-effect", "abandon-effect")
 ACTIONS += tuple(sorted(CASE_ACTIONS)) + ("research-bind", "research-status", "research-sync", "research-unbind",
     "delivery-manifest", "delivery-render", "delivery-build", "delivery-export", "release-management", "quality-report")
+ACTIONS += ("plan-registration", "register-scenes")
+ACTIONS += ("start-production", "revise-diagnostic")
+ACTIONS += ("set-timeout",)
 
 
 def add_parser(subparsers):
-    parser = subparsers.add_parser("workflow", help="Experimental skill-based artifact workflow (opt-in)")
+    parser = subparsers.add_parser("workflow", help="V2 skill-based authoring workflow")
     commands = parser.add_subparsers(dest="workflow_command", required=True)
     rpc = commands.add_parser("rpc", help="Explicit local workflow JSON-lines transport")
     rpc.add_argument("--project", default=".")
@@ -27,6 +30,8 @@ def add_parser(subparsers):
     start.add_argument("--mode", required=True, choices=("guided", "flexible"))
     start.add_argument("--model", required=True)
     start.add_argument("--reasoning", default="medium")
+    start.add_argument("--contract-set", choices=("legacy-v1", "specialization-v1"), default="specialization-v1",
+                       help="Role contracts (default: specialization-v1); legacy-v1 preserves historical V2 contracts")
     start.add_argument("--request-file", required=True, help="JSON project contract (root/mode/catalog taken from flags)")
     start.add_argument("--command-id", required=True)
     start.add_argument("--store")
@@ -42,7 +47,7 @@ def add_parser(subparsers):
         command.add_argument("--expected-generation", required=True, type=int)
         command.add_argument("--task-id")
         command.add_argument("--stage", choices=("intent", "design", "production"))
-        if action in CASE_ACTIONS or action.startswith(("research-", "delivery-")) or action == "quality-report":
+        if action in CASE_ACTIONS or action.startswith(("research-", "delivery-")) or action in {"quality-report", "register-scenes", "revise-diagnostic"}:
             command.add_argument("--data-file", help="JSON arguments for the exact revision/research/delivery operation")
             command.add_argument("--case-id")
             command.add_argument("--plan-hash")
@@ -58,6 +63,8 @@ def add_parser(subparsers):
             command.add_argument("--answers-file", required=True)
         elif action == "set-mode":
             command.add_argument("--mode", required=True, choices=("guided", "flexible"))
+        elif action == "set-timeout":
+            command.add_argument("--timeout-seconds", required=True, type=float)
         elif action in {"recover-effect", "abandon-effect"}:
             command.add_argument("--effect-id", required=True)
     return parser
@@ -70,9 +77,14 @@ def run(args):
             return loop(args.project)
         if args.workflow_command == "start":
             project = json.loads(Path(args.request_file).read_text(encoding="utf-8"))
+            if not isinstance(project, dict):
+                raise WorkflowError("invalid_contract", "Project request must be a JSON object")
             project.update(root=str(Path(args.project).resolve()), mode=args.mode, catalog_path=args.catalog)
+            from .contracts import semantic
+            semantic("project", project, 2 if args.contract_set == "specialization-v1" else 1)
             controller = WorkflowController(args.store or Path(args.project) / ".manim-studio/workflow-v2")
-            result = controller.start(project, model=args.model, reasoning=args.reasoning, command_id=args.command_id)
+            result = controller.start(project, model=args.model, reasoning=args.reasoning, command_id=args.command_id,
+                                      contract_set=args.contract_set)
         else:
             controller = WorkflowController(args.store)
             if args.workflow_command in {"status", "research-status"}:
@@ -104,7 +116,7 @@ def run(args):
                                   ("payload_file", "payload"), ("answers_file", "answers")):
                     if getattr(args, flag, None):
                         parameters[key] = json.loads(Path(getattr(args, flag)).read_text(encoding="utf-8"))
-                for key in ("preview_hash", "mode", "effect_id", "case_id", "plan_hash", "edition_id"):
+                for key in ("preview_hash", "mode", "effect_id", "case_id", "plan_hash", "edition_id", "timeout_seconds"):
                     if getattr(args, key, None):
                         parameters[key] = getattr(args, key)
                 result = controller.command(args.workflow_id, args.workflow_command, command_id=args.command_id,

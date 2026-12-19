@@ -13,6 +13,12 @@ def dispatch(root, method, params):
     root = Path(root).resolve()
     if not isinstance(params, dict):
         raise WorkflowError("invalid_request", "params must be an object")
+    if method == "workflow.start":
+        from manim_studio.authoring_entry import start_v2
+        return start_v2(root, project=params.get("project"), mode=params.get("mode"),
+                        model=params.get("model"), command_id=params.get("command_id"),
+                        catalog_path=params.get("catalog_path", "catalog/scenes.yaml"),
+                        reasoning=params.get("reasoning", "medium"))
     store = Path(params.get("store", root / ".manim-studio/workflow-v2")).resolve()
     if not store.is_relative_to(root):
         raise WorkflowError("source_forbidden", "RPC store must be within the selected project workspace")

@@ -1,0 +1,16 @@
+{
+  "head": "2d1d8d0ed81094aa4e6a3dd3b9e45de67d465d1a",
+  "envelopes": {
+    "project": "b02ff6f2cbc7bce3cc3d3a98514c10b39f1a12e93953c7c07e31deb2a1e7a9e9",
+    "intent": "0c281b03026bf742634245b28fd6d75e1023497412f8780fe055b4c098c7cee3",
+    "style": "eeec726bfdb0a6edf1aabe0a8c32d4cf3b0976daf65cdc506852ff18ce60e432",
+    "design": "496cacefeff1adb3af1860faa88f64086818a0311ed44bb8c93994d72e2f29da",
+    "scene_task": "73746cc22eda6ca497cf4124ff2b442403f08c2273c86d065e5367020d173ac4",
+    "production_candidate": "485012d86ed8eebd79772ba2046fa7d8e60850d2ef3998ff0e8abe9d028d115b"
+  },
+  "guided_bindings": {
+    "director": "f0a8ea92d442acd785de2214e5476ec272a472967f529a7bd96978cd4ce35727",
+    "designer": "c754906952c721548cbb918e6f8e4019fb69efe380a388324354838a14ab3243",
+    "creator": "b6032bd40721bb5793b8abec94fc62a77fe537ebbc228879463510956b5b58dc"
+  }
+}

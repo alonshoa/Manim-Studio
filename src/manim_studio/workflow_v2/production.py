@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import json
 import subprocess
 import os
 import tempfile
@@ -103,6 +104,12 @@ class ProductionAdapter:
                 "effect_id": effect_id, "preview": None}
 
     def preview(self, proposal):
+        if proposal.get("group_proposals"):
+            primary = self.preview({k: v for k, v in proposal.items() if k != "group_proposals"})
+            peers = [self.preview(p) for p in proposal["group_proposals"]]
+            primary["group_proposals"] = peers
+            primary["preview"]["files"] += [f for p in peers for f in p["preview"]["files"]]
+            return primary
         path = staged_edits.proposal_source_path(self.root, self.builds, proposal["proposal_id"])
         checksum = hashlib.sha256(path.read_bytes()).hexdigest()
         if checksum != proposal["result_checksum"]:
@@ -110,12 +117,17 @@ class ProductionAdapter:
         validation = staged_edits.validate_scene_patch(self.root, self.builds, proposal["proposal_id"],
                                                        get_profile("draft"), self.check_executables)
         if validation["validation"]["status"] != "success":
-            raise WorkflowError("validation_failed", "Staged preflight failed")
+            raise WorkflowError("validation_failed", "Staged preflight failed: " + json.dumps(validation["validation"], ensure_ascii=False)[:6000])
         metadata, build = staged_edits.render_scene_patch(
             self.root, self.builds, proposal["proposal_id"], get_profile("draft"),
             self.render_runner, self.check_executables)
         if build.status != "success":
-            raise WorkflowError("render_failed", f"Draft render failed: {build.build_id}")
+            logs = []
+            for name in ("stderr.log", "stdout.log"):
+                log = Path(build.build_dir) / name
+                if log.is_file():
+                    logs.append(name + ": " + log.read_text(encoding="utf-8", errors="replace")[-3000:])
+            raise WorkflowError("render_failed", f"Draft render failed: {build.build_id}\n" + "\n".join(logs))
         if not metadata["draft_render"].get("artifacts"):
             raise WorkflowError("render_failed", "Render produced no review artifacts")
         build_root = Path(build.build_dir).resolve()
@@ -130,6 +142,8 @@ class ProductionAdapter:
                 "artifacts": metadata["draft_render"]["artifacts"], "files": files}}
 
     def verify(self, proposal):
+        for peer in proposal.get("group_proposals", []):
+            self.verify(peer)
         preview = proposal.get("preview")
         if not preview:
             raise WorkflowError("preview_required", "Preview required before approval")
@@ -143,11 +157,28 @@ class ProductionAdapter:
                 or not metadata.get("validation") or metadata["validation"]["status"] != "success"):
             raise WorkflowError("stale_approval", "Preview/source evidence changed")
         build_root = Path(metadata["draft_render"]["build_dir"]).resolve()
+        peer_files = [f for p in proposal.get("group_proposals", []) for f in p["preview"]["files"]]
         for artifact in preview["files"]:
+            if artifact in peer_files:
+                continue  # independently verified against the peer build root above
             path = Path(artifact["path"]).resolve()
             if not path.is_relative_to(build_root) or not path.is_file() or file_hash(path) != artifact["sha256"]:
                 raise WorkflowError("stale_approval", "Rendered preview artifact changed")
         return metadata
+
+    def prepare_group(self, candidate, effect_id, targets):
+        primary = self.prepare(candidate, effect_id)
+        peers = []
+        for target in targets:
+            if target == candidate["target"]:
+                continue
+            entry = self.entry(target)
+            if entry.source_path != candidate["source_path"]:
+                raise WorkflowError("invalid_scope", "Coupled targets must share the implementation source")
+            peer = {**candidate, "scene_id": target.split("/")[-1], "target": target}
+            peers.append(self.prepare(peer, effect_id + "-" + digest(target)[:8]))
+        primary["group_proposals"] = peers
+        return primary
 
     def apply(self, proposal):
         with self.lock_store.lock():

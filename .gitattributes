@@ -1,0 +1,3 @@
+# Skill provenance and legacy fingerprints identify exact packaged source bytes.
+# Prevent checkout-dependent CRLF conversion from invalidating those hashes.
+/src/manim_studio/workflow_v2/resources/** -text whitespace=cr-at-eol

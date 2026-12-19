@@ -1,0 +1,86 @@
+{
+  "specialization-director": {
+    "source_version": "0.1",
+    "adapter_version": 1,
+    "source_documents": [
+      {
+        "path": "source-director-v01/references/directorial-brief.md",
+        "sha256": "5b9a67f7141809ebdfd188346e27f20556c9aceba521d0b17275af011e60b07a"
+      },
+      {
+        "path": "source-director-v01/references/intent-model.md",
+        "sha256": "c54d06d1d1d6c9ad588746e1d4862ea5d64fbbb4215dd548d20d57c42f6ab265"
+      },
+      {
+        "path": "source-director-v01/references/interaction-policy.md",
+        "sha256": "440882ddd477f41b042181722da31a533c67acb3be6e48d17c4cbdb08eb1bfca"
+      },
+      {
+        "path": "source-director-v01/references/pilot.md",
+        "sha256": "c29c1564d1468b98c879b9344bbfa7ce5c352c5e133c5ad542a5c6029f780c60"
+      },
+      {
+        "path": "source-director-v01/SKILL.md",
+        "sha256": "d635b727acd505a2e2a2f2f857ecd9abdc875a415301d791dc9f17ddbbc4eaa5"
+      }
+    ]
+  },
+  "specialization-didactics": {
+    "source_version": "0.1",
+    "adapter_version": 1,
+    "source_documents": [
+      {
+        "path": "source-didactics-v01/references/didactic-brief.md",
+        "sha256": "5f99e260937b809ee14ab4d1151da86b9a38860849bf5a554b4fd796305a03cf"
+      },
+      {
+        "path": "source-didactics-v01/references/pilot-cases.md",
+        "sha256": "8062744a84d39eb5d3cc605bf6e1cbd5f32d0155fc031558a8ceab52b95e2edb"
+      },
+      {
+        "path": "source-didactics-v01/SKILL.md",
+        "sha256": "be07f5a2402046c60f26712546c2ba0dc8c7b2a1f81aab5e5cd5411c6367759f"
+      }
+    ]
+  },
+  "specialization-visual": {
+    "source_version": "project-snapshot:2026-12-13",
+    "adapter_version": 1,
+    "source_documents": [
+      {
+        "path": "scene-planner/references/director-interview.md",
+        "sha256": "b6565f0ed27a9fe1d0303447085577fba83337295905677dd6dace8659d5952a"
+      },
+      {
+        "path": "scene-planner/references/manim-studio-handoff.md",
+        "sha256": "e54c51ea85f7d0fefb55c9eb749b023bb1391824931fdf1e6e84474904a815fc"
+      },
+      {
+        "path": "scene-planner/references/scene-brief-template.md",
+        "sha256": "67711ab25c20186182948b7622f3afa222d07284282409dc0ba779a28a2be921"
+      },
+      {
+        "path": "scene-planner/SKILL.md",
+        "sha256": "5947c26aafeedc58efca134f3b4f56f2d45b00e19ceee3f3dd19359b2fda3859"
+      }
+    ]
+  },
+  "specialization-creator": {
+    "source_version": "project-snapshot:2026-12-13",
+    "adapter_version": 1,
+    "source_documents": [
+      {
+        "path": "manim-studio-creator/references/flexible.md",
+        "sha256": "e748749c5b2836a5346c2ca639382ba2a40abbcd4a294b1a4ecbcc631efcd26d"
+      },
+      {
+        "path": "manim-studio-creator/references/guided.md",
+        "sha256": "8b2ca08a12373687c73c46929e6b5e05d70ab3b412427d83ede5ab2532a7351b"
+      },
+      {
+        "path": "manim-studio-creator/SKILL.md",
+        "sha256": "b6799bbb454e240d389ddc9d8b9f95926f38d4ccd4e2a25e0141176723841d5f"
+      }
+    ]
+  }
+}

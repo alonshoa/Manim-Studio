@@ -33,6 +33,8 @@ class ProjectBuilderTests(unittest.TestCase):
                 text = (root / name).read_text()
                 self.assertIn("Never infer or silently select a mode", text)
                 self.assertIn("Completion and export require user approval", text)
+                self.assertIn("Workflow V2", text)
+                self.assertIn("--workflow-version 1", text)
 
     def test_defaults_sanitize_names_for_catalog_and_class(self) -> None:
         options = default_options(

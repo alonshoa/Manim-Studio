@@ -8,7 +8,7 @@ from pathlib import Path
 
 from manim_studio.agents.store import digest
 from .artifacts import ApprovalView
-from .contracts import FEEDBACK, ROLE_KIND, WorkflowError, arr, obj, payload_schema, validate
+from .contracts import FEEDBACK, WorkflowError, arr, obj, payload_schema, role_contract, validate
 from .role_skills import binding
 from .dependencies import consumption, project_payload
 
@@ -52,6 +52,10 @@ class ContextSelection:
     sources: list[dict] = field(default_factory=list)
     local_working: dict = field(default_factory=dict)
     optional: list[dict] = field(default_factory=list)
+    contract_set: str = "legacy-v1"
+    phase: str | None = None
+    project_kind: str | None = None
+    didactic_scope: str | None = None
 
 
 class ContextBuilder:
@@ -61,21 +65,40 @@ class ContextBuilder:
     def build(self, selection: ContextSelection, approvals: ApprovalView):
         if selection.role not in ALLOWED:
             raise WorkflowError("invalid_role", selection.role)
+        kind, version = role_contract(selection.role, selection.contract_set, selection.phase)
+        specialized = selection.contract_set == "specialization-v1"
         local_schema = obj({"feedback": arr(FEEDBACK),
                             "answers": arr(obj({"id": {"type": "string"}, "answer": {"type": "string"}})),
-                            "previous_proposal": {"anyOf": [payload_schema(ROLE_KIND[selection.role]), {"type": "null"}]},
+                            "previous_proposal": {"anyOf": [payload_schema(kind, version), {"type": "null"}]},
                             "mode": {"const": selection.mode},
                             "diagnostics": arr(obj({"criterion_id": {"type": "string"},
                                                      "message": {"type": "string"},
                                                      "evidence_ref": {"type": "string"}}))}, required=[])
         validate(local_schema, selection.local_working, "role_access_denied")
-        skill = binding(selection.role, selection.mode)
+        skill = binding(selection.role, selection.mode, contract_set=selection.contract_set,
+                        phase=selection.phase, project_kind=selection.project_kind,
+                        didactic_scope=selection.didactic_scope)
         artifacts = []
+        scoped = [approvals.require(r)["payload"] for r in selection.refs if approvals.require(r)["kind"] == "scene_task"] if specialized and selection.role == "creator" else None
         for ref in selection.refs:
             artifact = approvals.require(ref)
-            if artifact["kind"] not in ALLOWED[selection.role]:
+            allowed = ALLOWED[selection.role] | ({"didactic_plan"} if specialized and selection.role == "designer" else set())
+            if artifact["kind"] not in allowed:
                 raise WorkflowError("role_access_denied", artifact["kind"])
-            content = project_payload(selection.role, artifact["kind"], artifact["payload"])
+            if specialized:
+                expected = {"project": 2, "intent": 2, "design": 2, "scene_task": 2,
+                            "style": 1, "didactic_plan": 1}[artifact["kind"]]
+                if artifact["payload_version"] != expected:
+                    raise WorkflowError("unsupported_version", "Explicit migration required for legacy specialization input")
+                if artifact["kind"] == "project" and any(
+                        artifact["payload"][key] != getattr(selection, key)
+                        for key in ("project_kind", "didactic_scope")):
+                    raise WorkflowError("invalid_role_policy", "Profile does not match the approved project")
+                if selection.phase == "didactic" and artifact["kind"] not in {"project", "intent", "didactic_plan"}:
+                    raise WorkflowError("role_access_denied", "Didactic phase cannot consume visual design")
+                if artifact["kind"] == "didactic_plan" and selection.phase == "visual" and artifact["payload"]["gate"]["status"] != "READY":
+                    raise WorkflowError("context_required", "Visual planning requires a READY didactic plan")
+            content = project_payload(selection.role, artifact["kind"], artifact["payload"], scoped)
             artifacts.append({"ref": ref, "kind": artifact["kind"], "payload": content})
             if selection.role == "creator" and artifact["kind"] == "scene_task":
                 for dependency in artifact["dependencies"]:
@@ -87,6 +110,8 @@ class ContextBuilder:
         kinds = {a["kind"] for a in artifacts}
         required = {"director": {"project"}, "designer": {"project", "intent"},
                     "creator": {"project", "intent", "design", "style", "scene_task"}}[selection.role]
+        if specialized and selection.phase == "visual" and selection.didactic_scope == "lesson":
+            required = required | {"didactic_plan"}
         if not required <= kinds:
             raise WorkflowError("context_required", "Missing required role artifacts: " + str(sorted(required - kinds)))
         for artifact in artifacts:
@@ -111,6 +136,8 @@ class ContextBuilder:
                   "role": selection.role, "effective_mode": selection.mode, "global": skill,
                   "project": project, "task": [a for a in artifacts if a["kind"] != "project"],
                   "local_working": {"sources": sources, **selection.local_working}, "optional": []}
+        if specialized:
+            packet.update(contract_set=selection.contract_set, phase=selection.phase)
         if len(serialize(packet).encode("utf-8")) > self.budget_bytes:
             raise WorkflowError("context_budget_exceeded", "Required context exceeds the role byte budget")
         omitted = []
@@ -123,7 +150,7 @@ class ContextBuilder:
         components = [{"kind": a["kind"], "ref": a["ref"], "bytes": len(serialize(a).encode("utf-8"))}
                       for a in artifacts]
         return {"text": text, "packet": packet, "manifest": {
-            "builder_version": 2, "packet_hash": digest(text), "bytes_utf8": len(text.encode("utf-8")),
+            "builder_version": 3 if specialized else 2, "packet_hash": digest(text), "bytes_utf8": len(text.encode("utf-8")),
             "consumption": consumption(artifacts, sources),
             "layer_bytes": {k: len(serialize(packet[k]).encode("utf-8"))
                             for k in ("global", "project", "task", "local_working", "optional")},

@@ -519,15 +519,27 @@ def start_movie_session(
     scene_id: str | None = None,
     class_name: str | None = None,
     context: StudioContext | None = None,
+    *, workflow_version: int = 2, project: dict | None = None, mode: str | None = None,
+    model: str | None = None, command_id: str | None = None, reasoning: str = "medium",
 ) -> dict[str, Any]:
     ctx = context or default_context()
+    from manim_studio.authoring_entry import start_v2
+    from manim_studio.workflow_v2.contracts import WorkflowError
     try:
+        if type(workflow_version) is not int or workflow_version not in (1, 2):
+            raise WorkflowError("unsupported_version", "Select workflow version 1 or 2")
+        if workflow_version == 2:
+            return success(start_v2(ctx.repo_root, project=project, mode=mode, model=model,
+                                   command_id=command_id, catalog_path=str(ctx.catalog_path), reasoning=reasoning), status="started")
         data = _authoring_controller(ctx).start_session(
             title=title,
             deck_id=deck_id,
             scene_id=scene_id,
             class_name=class_name,
         )
+        data["workflow_version"] = 1
+    except WorkflowError as exc:
+        return failure(exc.code, str(exc))
     except (movie_sessions.MovieSessionError, AuthoringSessionError) as exc:
         return _authoring_error(exc)
     except OSError as exc:

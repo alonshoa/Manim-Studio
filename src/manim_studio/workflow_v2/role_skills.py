@@ -23,7 +23,14 @@ ROLE_INSTRUCTIONS = {
 }
 
 
-def binding(role, mode):
+def binding(role, mode, *, contract_set="legacy-v1", phase=None,
+            project_kind=None, didactic_scope=None):
+    if contract_set == "specialization-v1":
+        from .specialization_skills import binding as specialized
+        return specialized(role, mode, phase=phase, project_kind=project_kind,
+                           didactic_scope=didactic_scope, root=ROOT)
+    if contract_set != "legacy-v1" or phase is not None or project_kind is not None or didactic_scope is not None:
+        raise WorkflowError("invalid_role_policy", "Unknown or mixed legacy skill profile")
     if role not in ROLE_INSTRUCTIONS or mode not in {"guided", "flexible"}:
         raise WorkflowError("invalid_role_policy", "Explicit role and mode required")
     name = "manim-studio-creator" if role == "creator" else "scene-planner"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from copy import deepcopy
 import hashlib
 import os
 import tempfile
@@ -31,6 +32,39 @@ STATE_SCHEMA = obj({
     "dependency_evidence": {"type": "object"},
 })
 
+SPECIALIZATION_STATE_SCHEMA = deepcopy(STATE_SCHEMA)
+SPECIALIZATION_STATE_SCHEMA["properties"].update({
+    "schema_version": {"const": 3}, "contract_set": {"const": "specialization-v1"},
+    "project_kind": {"enum": ["educational", "creative"]},
+    "didactic_scope": {"enum": ["lesson", "demo", "not_applicable"]},
+    "quality_acceptances": {"type": "object"},
+    "registration_plan": {"type": ["object", "null"]}, "registrations": {"type": "object"},
+    "skill_bindings": {"type": "object", "propertyNames": {"enum": [
+        "director/intent", "designer/didactic", "designer/visual", "creator/production"]},
+        "required": ["director/intent", "designer/visual", "creator/production"],
+        "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}})
+SPECIALIZATION_STATE_SCHEMA["required"].extend(["contract_set", "project_kind", "didactic_scope"])
+
+
+def validate_state(state):
+    version = state.get("schema_version")
+    if version not in {2, 3}:
+        raise WorkflowError("unsupported_version", "Invalid workflow snapshot version")
+    validate(SPECIALIZATION_STATE_SCHEMA if version == 3 else STATE_SCHEMA, state, "invalid_state")
+    if version == 3:
+        expected = {"director/intent", "designer/visual", "creator/production"}
+        if state["didactic_scope"] == "lesson":
+            expected.add("designer/didactic")
+        if set(state["skill_bindings"]) != expected:
+            raise WorkflowError("invalid_state", "Incomplete or incompatible pinned specialization profiles")
+        if (state["project_kind"] == "creative") != (state["didactic_scope"] == "not_applicable"):
+            raise WorkflowError("invalid_state", "Project kind and didactic scope are inconsistent")
+        for task in state["tasks"].values():
+            if not isinstance(task, dict) or f"{task.get('role')}/{task.get('phase')}" not in expected:
+                raise WorkflowError("invalid_state", "Task phase must have a pinned role profile")
+            if task.get("role") != {"intent": "director", "design": "designer", "production": "creator"}.get(task.get("stage")):
+                raise WorkflowError("invalid_state", "Task role must match its stage")
+
 
 class WorkflowStore:
     def __init__(self, root):
@@ -52,9 +86,11 @@ class WorkflowStore:
             state.update(schema_version=2, cases={}, editions={}, events=[], current_edition=None,
                          reuse_attestations={}, rollback_plan=None)
         state.setdefault("dependency_evidence", {})
-        if state.get("schema_version") != 2 or state.get("workflow_id") != workflow_id:
+        if state.get("schema_version") == 3:
+            state.setdefault("quality_acceptances", {})
+        if state.get("workflow_id") != workflow_id:
             raise WorkflowError("unsupported_version", "Invalid workflow snapshot")
-        validate(STATE_SCHEMA, state, "invalid_state")
+        validate_state(state)
         for edition in state["editions"].values():
             content = {key: edition[key] for key in ("selection", "sources", "assembly")}
             if "assets" in edition:
@@ -71,7 +107,7 @@ class WorkflowStore:
         return state
 
     def save(self, state):
-        validate(STATE_SCHEMA, state, "invalid_state")
+        validate_state(state)
         path = self.directory(state["workflow_id"]) / "state.json"
         if path.exists():
             original = read_json(path)

@@ -13,13 +13,13 @@ def graph(design):
         for other, peer in scenes.items():
             shared_code = {p for p in scene["code_references"] if p.endswith(".py")} & set(peer["code_references"])
             shared_assets = {a["path"] for a in scene["assets"]} & {a["path"] for a in peer["assets"]}
-            if key != other and (scene["source_path"] == peer["source_path"] or shared_code or shared_assets):
+            if key != other and ((scene.get("source_path") and scene.get("source_path") == peer.get("source_path")) or shared_code or shared_assets):
                 edges[key].add(other)
     nodes, typed_edges = {}, []
     def node(identity, kind, value, confidence="declared"):
         nodes[identity] = {"node_id": identity, "kind": kind, "fingerprint": digest(value), "confidence": confidence}
     node("shared:style", "style", design["style"], "verified")
-    node("shared:narrative", "narrative", design["brief"], "verified")
+    node("shared:narrative", "narrative", design["brief"] if "brief" in design else design["narrative"], "verified")
     for sid, scene in scenes.items():
         node("scene:" + sid, "scene", scene, "verified")
         for objective in scene["objective_ids"]:
@@ -29,7 +29,7 @@ def graph(design):
             aid = "asset:" + digest([asset["id"], asset["path"]])
             node(aid, "asset", asset, "verified")
             typed_edges.append({"consumer": "scene:" + sid, "dependency": aid, "kind": "asset", "confidence": "verified"})
-        for path in set([scene["source_path"], *scene["code_references"]]):
+        for path in set(([scene["source_path"]] if "source_path" in scene else []) + scene["code_references"]):
             nid = "source:" + digest(path)
             node(nid, "source", path, "unknown")
             typed_edges.append({"consumer": "scene:" + sid, "dependency": nid, "kind": "source", "confidence": "unknown"})
@@ -75,9 +75,23 @@ def design_payload(state, repo):
     return next((repo.get(r)["payload"] for r in refs if repo.get(r)["kind"] == "design"), None)
 
 
+def impact_design(state, repo):
+    design = design_payload(state, repo)
+    if design and state.get("registrations"):
+        design = deepcopy(design)
+        design_ref = next(r for r in state["stages"]["design"]["approved"] if repo.get(r)["kind"] == "design")
+        registration = state["registrations"].get(digest(design_ref))
+        if registration:
+            paths = {r["logical_scene_id"]: r["source_path"] for r in registration["registrations"]}
+            for scene in design["scenes"]:
+                scene["source_path"] = paths[scene["scene_id"]]
+    return design
+
+
 def assembly(state, repo):
+    design = impact_design(state, repo)
     return {"schema_version": 2, "refs": deepcopy(state["stages"]["design"]["approved"]),
-            "graph": graph(design_payload(state, repo)) if design_payload(state, repo) else None}
+            "graph": graph(design) if design else None}
 
 
 def consumption(artifacts, sources):
@@ -89,17 +103,29 @@ def consumption(artifacts, sources):
         kind, payload = item["kind"], item["payload"]
         selector = ("objectives-and-message" if kind == "intent" and set(payload) == {"objectives", "message"}
                     else "scene-order" if kind == "design" and set(payload) == {"scene_order"}
+                    else "creator-project" if kind == "project" and set(payload) == {"language", "format", "constraints"}
+                    else "creator-intent" if kind == "intent" and set(payload) == {"objectives", "message", "constraints"}
+                    else "creator-design" if kind == "design" and set(payload) == {"selected_scene_ids"}
                     else "continuity" if kind == "continuity" else "whole")
         result.append({"ref": deepcopy(item["ref"]), "kind": kind, "selector": selector,
                        "fingerprint": digest(payload), "confidence": "verified"})
     for item in result:
         validate(CONSUMED_SELECTOR, item)
-    return {"schema_version": 1, "artifacts": result,
+    return {"schema_version": 2 if any(r["selector"].startswith("creator-") for r in result) else 1, "artifacts": result,
             "sources": [{"path": s["path"], "sha256": s["sha256"]} for s in sources],
             "visibility": "injected-only", "filesystem_isolation": False}
 
 
-def project_payload(role, kind, payload):
+def project_payload(role, kind, payload, scoped_scenes=None):
+    if role == "creator" and scoped_scenes is not None:
+        if kind == "project":
+            return {k: payload[k] for k in ("language", "format", "constraints")}
+        if kind == "intent":
+            objectives = {o for s in scoped_scenes for o in s["objective_ids"]}
+            return {"objectives": [o for o in payload["objectives"] if o["id"] in objectives],
+                    "message": payload["message"], "constraints": payload["constraints"]}
+        if kind == "design":
+            return {"selected_scene_ids": [s["scene_id"] for s in scoped_scenes]}
     if role == "creator" and kind == "intent":
         return {"objectives": payload["objectives"], "message": payload["message"]}
     if role == "creator" and kind == "design":
@@ -117,10 +143,11 @@ def reuse_consumption(repo, task, deps, effects):
     if not previous:
         return {"confidence": "declared", "reason": "legacy_or_import_without_packet"}
     artifacts = []
+    scoped = [repo.get(r)["payload"] for r in deps if repo.get(r)["kind"] == "scene_task"] if task.get("phase") == "production" else None
     for ref in deps:
         artifact = repo.get(ref)
         artifacts.append({"ref": ref, "kind": artifact["kind"],
-                          "payload": project_payload("creator", artifact["kind"], artifact["payload"])})
+                          "payload": project_payload("creator", artifact["kind"], artifact["payload"], scoped)})
         if artifact["kind"] == "scene_task":
             for dependency in artifact["dependencies"]:
                 prior = repo.get(dependency)

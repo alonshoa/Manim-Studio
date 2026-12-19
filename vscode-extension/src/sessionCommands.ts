@@ -117,6 +117,16 @@ export class SessionCommandController {
     if (!(await this.ensureTrusted())) {
       return;
     }
+    const version = await vscode.window.showQuickPick([
+      { label: "Workflow V2 (default)", value: 2, description: "Start with studio authoring start in the terminal" },
+      { label: "Workflow V1 (legacy live session)", value: 1 }
+    ], { placeHolder: "Choose authoring workflow" });
+    if (!version) { return; }
+    if (version.value === 2) {
+      await this.openTerminal();
+      await vscode.window.showInformationMessage("Use studio authoring start --help to provide mode, model and project request for V2. This live session panel supports V1.");
+      return;
+    }
     const title = await vscode.window.showInputBox({ prompt: "Session title", value: "Interactive Movie" });
     if (!title) {
       return;
@@ -125,7 +135,7 @@ export class SessionCommandController {
     if (!deckId) {
       return;
     }
-    const response = await this.rpc.request("start_session", { title, deck_id: deckId });
+    const response = await this.rpc.request("start_session", { title, deck_id: deckId, workflow_version: 1 });
     await this.handleResponse(response);
     if (response.ok) {
       if (this.previewMode() === "externalOpenGL" && response.data?.session_id) {

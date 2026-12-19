@@ -8,7 +8,7 @@ import hashlib
 from manim_studio.agents.store import digest, now, safe_id, write_json
 from .contracts import FEEDBACK, WorkflowError, validate
 from .context import source_snapshot
-from .dependencies import assembly, closure, compare, design_payload, graph
+from .dependencies import assembly, closure, compare, design_payload, graph, impact_design
 from manim_studio.research_files import read_project_file
 
 CASE_ACTIONS = {"submit-feedback", "route-revision", "plan-revision", "approve-plan", "resolve-case",
@@ -39,13 +39,31 @@ class RevisionController:
             artifact = self.repo(state).get(ref)
             if artifact["kind"] == "scene_task":
                 scene = artifact["payload"]
-                sources[scene["source_path"]] = self.adapter(state).source(scene["target"])
+                expected = scene.get("base_checksum")
+                if artifact["payload_version"] == 2:
+                    prior = state["editions"].get(state["current_edition"], {}).get("sources", {}).get(scene["source_path"])
+                    if prior:
+                        expected = prior["sha256"]
+                    for tid in state["stages"]["production"]["tasks"]:
+                        task = state["tasks"][tid]
+                        if task["role"] == "creator" and task["state"] == "APPROVED" and (task.get("production") or {}).get("source_path") == scene["source_path"]:
+                            expected = task["production"]["result_checksum"]
+                sources[scene["source_path"]] = (source_snapshot(state["project_root"], scene["source_path"], expected)
+                                                if artifact["payload_version"] == 2 else self.adapter(state).source(scene["target"]))
         selection = {k: deepcopy(state[k]) for k in
                      ("stages", "approved_refs", "tasks", "reuse_attestations", "cursor", "dependency_evidence")}
+        if "quality_acceptances" in state:
+            selection["quality_acceptances"] = deepcopy(state["quality_acceptances"])
+        if "registrations" in state:
+            selection["registrations"] = deepcopy(state["registrations"])
         assets = {}
         for ref in state["stages"]["design"]["approved"]:
             artifact = self.repo(state).get(ref)
-            for asset in artifact["payload"].get("assets", []):
+            payload = artifact["payload"]
+            selected_assets = list(payload.get("assets", []))
+            if artifact["kind"] == "design" and artifact["payload_version"] == 2:
+                selected_assets.extend(a for s in payload["scenes"] for a in s["assets"])
+            for asset in selected_assets:
                 raw = read_project_file(Path(state["project_root"]), asset["path"], 100 * 1024**2)
                 if hashlib.sha256(raw).hexdigest() != asset["sha256"]:
                     raise WorkflowError("source_stale", "Approved asset content changed")
@@ -76,6 +94,13 @@ class RevisionController:
 
     def _revision_command(self, state, action, args):
         repo = self.repo(state)
+        if state.get("contract_set") == "specialization-v1" and action in {"rollback", "rollback-plan"}:
+            edition_id = args.get("edition_id") if action == "rollback-plan" else (state.get("rollback_plan") or {}).get("edition_id")
+            target = state["editions"].get(edition_id)
+            if (not target or not target["selection"]["stages"]["production"]["tasks"] or
+                    target["selection"]["stages"]["design"]["approved"] != state["stages"]["design"]["approved"] or
+                    target["selection"].get("registrations", {}) != state.get("registrations", {})):
+                raise WorkflowError("phase_not_available", "Logical Design rollback awaits compatible production editions with the same Design and registration")
         if action == "baseline-edition":
             self._idle(state)
             if state["current_edition"]:
@@ -159,7 +184,7 @@ class RevisionController:
         elif action == "plan-revision":
             if not case["route"] or case["state"] not in {"IMPACT_REVIEW", "APPROVED_TO_REVISE"}:
                 raise WorkflowError("route_required", "Confirm a route before planning")
-            design = design_payload(state, repo)
+            design = impact_design(state, repo)
             all_ids = [s["scene_id"] for s in design["scenes"]] if design else []
             route = case["route"]
             affected = (all_ids if route["stage"] == "intent" or not route["scene_ids"] else
@@ -236,7 +261,7 @@ class RevisionController:
         stage = plan["stage"]
         if stage == "production":
             tasks = [state["tasks"][tid] for tid in state["stages"]["production"]["tasks"]
-                     if repo.get(state["tasks"][tid]["scene_ref"])["payload"]["scene_id"] in plan["affected"]]
+                     if set(state["tasks"][tid].get("scene_ids", [repo.get(state["tasks"][tid]["scene_ref"])["payload"]["scene_id"]])) & set(plan["affected"])]
             if not tasks:
                 raise WorkflowError("invalid_scope", "No production tasks for this scope")
             for task in tasks:
@@ -252,6 +277,9 @@ class RevisionController:
             deps = [state["project_ref"], *([] if stage == "intent" else state["stages"]["intent"]["approved"])]
             previous = (design_payload(state, repo) if stage == "design" else next(
                 (repo.get(r)["payload"] for r in state["stages"]["intent"]["approved"]), None))
+            if stage == "design" and state.get("contract_set") == "specialization-v1":
+                previous = next((repo.get(r)["payload"] for r in state["stages"]["design"]["approved"]
+                                 if repo.get(r)["kind"] == "didactic_plan"), None) if state["didactic_scope"] == "lesson" else previous
             case["baseline_design"] = deepcopy(design_payload(state, repo))
             case["baseline_production"] = deepcopy(state["stages"]["production"])
             task = self._task(state, stage, deps)
@@ -268,11 +296,11 @@ class RevisionController:
                 for path in (edition or {}).get("sources", {})}
 
     def _unknown_dependencies(self, state):
-        design = design_payload(state, self.repo(state))
+        design = impact_design(state, self.repo(state))
         unknown = []
         for scene in (design or {}).get("scenes", []):
             for path in scene["code_references"]:
-                if path.endswith(".py") and path != scene["source_path"]:
+                if path.endswith(".py") and path != scene.get("source_path"):
                     sha = state["dependency_evidence"].get(scene["scene_id"], {}).get(path)
                     try:
                         if not sha:
@@ -306,11 +334,14 @@ class RevisionController:
         for key in ("stages", "approved_refs", "reuse_attestations", "cursor"):
             state[key] = deepcopy(selection[key])
         state["dependency_evidence"] = deepcopy(selection.get("dependency_evidence", {}))
+        if state.get("contract_set") == "specialization-v1":
+            state["quality_acceptances"] = deepcopy(selection.get("quality_acceptances", {}))
+            state["registrations"] = deepcopy(selection.get("registrations", {}))
         for stage in ("intent", "design"):
             restored_ids = []
             for old_id in selection["stages"][stage]["tasks"]:
                 old = selection["tasks"][old_id]
-                restored = self._task(state, stage, old["dependencies"], old["scene_ref"])
+                restored = self._task(state, stage, old["dependencies"], old["scene_ref"], phase=old.get("phase"))
                 restored.update(state=old["state"], proposed=deepcopy(old["proposed"]), reused_from_task=old_id)
                 restored_ids.append(restored["task_id"])
             state["stages"][stage]["tasks"] = restored_ids
@@ -325,6 +356,9 @@ class RevisionController:
             if old["task_id"] not in selection["stages"]["production"]["tasks"]:
                 continue
             task = self._task(state, "production", old["dependencies"], old["scene_ref"])
+            for key in ("scene_ids", "coupled_scene_refs"):
+                if key in old:
+                    task[key] = deepcopy(old[key])
             task["case_id"] = case_id
             scene = self.repo(state).get(old["scene_ref"])["payload"]
             saved = target["sources"].get(scene["source_path"])

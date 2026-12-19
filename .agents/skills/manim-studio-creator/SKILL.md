@@ -8,6 +8,10 @@ Use this skill when creating or revising educational animations or slide decks w
 
 First inspect the project, available `studio` commands and MCP capabilities. Never assume a command exists; use `studio --help` and relevant subcommand help.
 
+## Authoring version
+
+New authoring defaults to Workflow V2 with specialized Director, Designer and Creator roles. Start with `studio authoring start` (or `studio workflow start`) using an explicit mode, model, project request JSON and command ID. V2 starts Intent discovery before registration and production. The operator runs inspection, validation, staged apply, rendering and artifact collection; Creator proposes scoped code. Use `--workflow-version 1` explicitly for legacy authoring. A V2 error requires correction, never silent fallback. Existing sessions and workflows keep their stored contracts and IDs unless migration is approved. Workflow version, Guided/Flexible selection and research consent are independent. Standalone rendering, validation and maintenance retain their behavior.
+
 ## Research opt-in lifecycle
 
 At the beginning of each new scene or deck creation task, check whether a research session is already active. If none is active, ask once whether the user wants research capture enabled. A refusal must not block normal authoring and must not be re-asked within the same task.

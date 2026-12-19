@@ -31,7 +31,7 @@ DEPENDENCY_NODE = obj({"node_id": TEXT, "kind": {"enum": ["scene", "objective", 
 DEPENDENCY_EDGE = obj({"consumer": TEXT, "dependency": TEXT,
                        "kind": {"enum": ["objective", "asset", "source", "consumption"]}, "confidence": CONFIDENCE})
 CONSUMED_SELECTOR = obj({"ref": REF, "kind": TEXT,
-                        "selector": {"enum": ["whole", "objectives-and-message", "scene-order", "continuity"]},
+                        "selector": {"enum": ["whole", "objectives-and-message", "scene-order", "continuity", "creator-project", "creator-intent", "creator-design"]},
                         "fingerprint": HASH, "confidence": {"const": "verified"}})
 # Entity payloads retain extension fields for additive migration, while identity,
 # lifecycle, exact hashes and collections have explicit contracts.
@@ -98,37 +98,53 @@ def validate(schema: dict, value, code="invalid_contract"):
     return value
 
 
-def payload_schema(kind: str):
+def payload_schema(kind: str, version=1):
+    if type(version) is not int:
+        raise WorkflowError("unsupported_version", f"Invalid payload version: {version!r}")
+    if version != 1 or kind == "didactic_plan":
+        from .specialization_contracts import schema
+        return deepcopy(schema(kind, version))
     if kind not in PAYLOADS:
         raise WorkflowError("unsupported_version", f"Unknown artifact kind: {kind}")
     return deepcopy(PAYLOADS[kind])
 
 
-def envelope_schema(kind):
+def envelope_schema(kind, version=1):
     return obj({"schema_version": {"const": 1}, "kind": {"const": kind},
-                "payload_version": {"const": 1}, "project_id": ID, "workflow_id": ID,
+                "payload_version": {"const": version}, "project_id": ID, "workflow_id": ID,
                 "artifact_id": ID, "revision": {"type": "integer", "minimum": 1},
-                "payload": payload_schema(kind), "dependencies": arr(REF),
+                "payload": payload_schema(kind, version), "dependencies": arr(REF),
                 "provenance": PROVENANCE, "payload_hash": HASH})
 
 
-def output_schema(role: str):
+def role_contract(role, contract_set="legacy-v1", phase=None):
+    if contract_set == "legacy-v1" and phase is None and role in ROLE_KIND:
+        return ROLE_KIND[role], 1
+    if contract_set == "specialization-v1":
+        from .specialization_contracts import role_contract as resolve
+        return resolve(role, phase)
+    raise WorkflowError("invalid_role_policy", f"Unsupported contract profile: {contract_set}/{role}/{phase}")
+
+
+def output_schema(role: str, *, contract_set="legacy-v1", phase=None):
     if role not in ROLE_KIND:
         raise WorkflowError("invalid_role", role)
+    kind, version = role_contract(role, contract_set, phase)
     # All properties required, nullable proposal: compatible with strict provider schemas.
     return obj({"outcome": {"enum": ["proposal", "needs_context", "needs_revision"]},
-                "proposal": {"anyOf": [payload_schema(ROLE_KIND[role]), {"type": "null"}]},
+                "proposal": {"anyOf": [payload_schema(kind, version), {"type": "null"}]},
                 "context_requests": arr(CONTEXT_REQUEST)})
 
 
-def validate_output(role, result):
-    validate(output_schema(role), result)
+def validate_output(role, result, *, contract_set="legacy-v1", phase=None):
+    validate(output_schema(role, contract_set=contract_set, phase=phase), result)
     if result["outcome"] == "proposal":
         if result["proposal"] is None or result["context_requests"]:
             raise WorkflowError("invalid_contract", "Proposal must contain content and no context requests")
-        semantic(ROLE_KIND[role], result["proposal"])
+        kind, version = role_contract(role, contract_set, phase)
+        semantic(kind, result["proposal"], version)
     elif result["proposal"] is not None or not result["context_requests"]:
-        raise WorkflowError("invalid_contract", "needs_context must contain requests only")
+        raise WorkflowError("invalid_contract", f"{result['outcome']} must contain requests only")
     return result
 
 
@@ -137,8 +153,12 @@ def unique(values, label):
         raise WorkflowError("invalid_contract", f"Duplicate {label}")
 
 
-def semantic(kind, payload):
-    validate(payload_schema(kind), payload)
+def semantic(kind, payload, version=1):
+    validate(payload_schema(kind, version), payload)
+    if version != 1 or kind == "didactic_plan":
+        from .specialization_contracts import semantic as specialized
+        specialized(kind, payload, version)
+        return
     for key in ("acceptance_checks", "unresolved_questions"):
         if key in payload:
             unique([x["id"] for x in payload[key]], key)

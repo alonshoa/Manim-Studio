@@ -28,7 +28,13 @@ def register(state, store, release=False):
         owners = read_json(path) if path.exists() else {}
         project = read_json(Path(store) / "workflows" / state["workflow_id"] / "artifacts" / "project" / "1" / "artifact.json")["payload"]
         owner = {"workflow_id": state["workflow_id"], "store": str(Path(store).resolve())}
-        for target in project["targets"]:
+        targets = set(project["targets"])
+        for record in state.get("registrations", {}).values():
+            targets.update(r["target"] for r in record["registrations"])
+        for effect in state["effects"].values():
+            if effect["kind"] == "register-scenes":
+                targets.update(r["target"] for r in effect["plan"]["registrations"])
+        for target in sorted(targets):
             if release:
                 if owners.get(target) == owner:
                     owners.pop(target, None)

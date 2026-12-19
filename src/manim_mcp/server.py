@@ -231,13 +231,21 @@ def create_server(context: services.StudioContext | None = None) -> FastMCP:
         deck_id: str = "interactive",
         scene_id: str | None = None,
         class_name: str | None = None,
+        workflow_version: int = 2,
+        project: dict | None = None,
+        mode: str | None = None,
+        model: str | None = None,
+        command_id: str | None = None,
+        reasoning: str = "medium",
         research_session_id: str | None = None,
         research_prompt_id: str | None = None,
         research_client_id: str | None = None,
     ) -> dict:
-        """Create a registered empty-slate movie session for live iteration."""
+        """Start V2 authoring with explicit mode and project data; select version 1 for legacy live iteration."""
         ctx = research_context(research_session_id, research_prompt_id, research_client_id)
-        return services.start_movie_session(title, deck_id, scene_id, class_name, ctx)
+        return services.start_movie_session(title, deck_id, scene_id, class_name, ctx,
+            workflow_version=workflow_version, project=project, mode=mode, model=model,
+            command_id=command_id, reasoning=reasoning)
 
     @mcp.tool()
     def get_movie_session(

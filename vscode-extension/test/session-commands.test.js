@@ -67,4 +67,26 @@ async function main() {
   assert.strictEqual(requestCount, 1);
   assert.strictEqual(installed.vscode.workspace.watchers[0].pattern, "builds/staged/*/proposal.json");
   controller.dispose();
+
+  // New starts require a version choice. V2 opens the terminal without invoking V1.
+  let terminalOpened = 0;
+  let starts = 0;
+  const starter = new SessionCommandController(context, { appendLine() {}, show() {} },
+    { text: "", color: undefined },
+    { async request(method, params) {
+      starts += 1;
+      assert.strictEqual(method, "start_session");
+      assert.strictEqual(params.workflow_version, 1);
+      return { ok: false, error: { message: "Fixture stop" } };
+    } },
+    { updateSession() {} }, { show() { terminalOpened += 1; }, showOnce() {} });
+  installed.vscode.window.showQuickPick = async (items) => items[0];
+  await starter.startAuthoringSession();
+  assert.strictEqual(terminalOpened, 1);
+  assert.strictEqual(starts, 0);
+  installed.vscode.window.showQuickPick = async (items) => items[1];
+  installed.vscode.window.showInputBox = async () => "fixture";
+  await starter.startAuthoringSession();
+  assert.strictEqual(starts, 1);
+  starter.dispose();
 }

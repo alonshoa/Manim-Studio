@@ -69,10 +69,21 @@ class ExportDeckError(Exception):
     detail: object | None = None
 
 
-def create_build_id(kind: str, target: str, now: datetime | None = None) -> str:
+def create_build_id(kind: str, target: str, now: datetime | None = None, *, compact: bool = False) -> str:
+    if compact:
+        return f"{kind[0]}-{uuid4().hex}"
     timestamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d-%H%M%S")
     slug = _slugify(target.replace("/", "-"))[:24].strip("-") or "build"
     return f"{timestamp}-{kind}-{slug}-{uuid4().hex[:8]}"
+
+
+def render_build_id(builds_root: Path, entry: CatalogEntry, *, windows: bool | None = None) -> str:
+    identifier = create_build_id("scene", entry_target(entry))
+    projected = (builds_root / identifier / "media" / "videos" / Path(entry.source_path).stem /
+                 "480p15" / "partial_movie_files" / entry.class_name / "partial_movie_file_list.txt")
+    if (os.name == "nt" if windows is None else windows) and len(str(projected)) >= 250:
+        identifier = create_build_id("scene", entry_target(entry), compact=True)
+    return identifier
 
 
 def command_for_entry(
@@ -121,7 +132,7 @@ def render_scene(
 ) -> BuildResult:
     root = Path(repo_root).resolve()
     root_builds = _resolve_builds_root(root, builds_root)
-    build_id = create_build_id("scene", entry_target(entry))
+    build_id = render_build_id(root_builds, entry)
     build_dir = root_builds / build_id
     media_dir = build_dir / "media"
     smoke_media_dir = build_dir / "smoke" / "media"

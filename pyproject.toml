@@ -31,7 +31,7 @@ studio-research = "manim_studio.research_cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"manim_studio.workflow_v2" = ["resources/*.md", "resources/*/*.md", "resources/*/references/*.md"]
+"manim_studio.workflow_v2" = ["resources/*.md", "resources/*.json", "resources/*/*.md", "resources/*/references/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

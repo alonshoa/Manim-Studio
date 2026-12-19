@@ -124,7 +124,7 @@ def create_project(options: ProjectOptions) -> ProjectCreationResult:
                 f"{destination} already exists; rerun with --force to overwrite it"
             )
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(content, encoding="utf-8", newline="\n")
+        destination.write_text(content, encoding="utf-8", newline="")
         written.append(destination)
 
     return ProjectCreationResult(root=root, target=options.target, files_written=tuple(written))
@@ -181,8 +181,10 @@ def _creator_files() -> tuple[tuple[Path, str], ...]:
     files = []
     for client in (".agents", ".claude"):
         for relative in ("SKILL.md", "references/guided.md", "references/flexible.md"):
+            with (root / relative).open(encoding="utf-8", newline="") as source:
+                content = source.read()
             files.append((Path(client) / "skills/manim-studio-creator" / relative,
-                          (root / relative).read_text(encoding="utf-8")))
+                          content))
     return tuple(files)
 
 
@@ -256,6 +258,8 @@ def _agents(options: ProjectOptions) -> str:
     return f"""# Manim Studio Agent Notes
 
 This is an external Manim Studio project.
+
+New authoring defaults to Workflow V2 with specialization contracts. Use `studio authoring start` or `studio workflow start` with explicit mode, model, project request and command ID. Select `--workflow-version 1` explicitly for legacy authoring. Never silently fall back after a V2 error. Continue existing sessions and workflows through their stored IDs and original contracts; migration requires approval. Workflow version does not select Guided/Flexible or grant research consent. Standalone render, validate and maintenance commands retain their behavior.
 
 For every new educational scene or deck creation task, the Manim-Studio Creator skill at `.agents/skills/manim-studio-creator/SKILL.md` is required. Obtain an explicit **Guided** or **Flexible** selection before creating content, unless the user has already explicitly selected a mode for this task. Never infer or silently select a mode. Read the corresponding reference before content creation. Existing-scene revisions also follow the skill; do not silently switch modes.
 
@@ -380,6 +384,8 @@ def _conventions(options: ProjectOptions) -> str:
     return f"""# {options.name} Conventions
 
 This is an external Manim Studio project.
+
+New authoring defaults to Workflow V2. Use explicit mode, model, project request and command ID with `studio authoring start`. Select `--workflow-version 1` explicitly for legacy authoring. Never silently fall back from V2. Existing IDs keep their contracts unless migration is approved. Version, mode and research consent are independent; standalone rendering and validation are unchanged.
 
 For every new educational scene or deck creation task, the Manim-Studio Creator skill at `.agents/skills/manim-studio-creator/SKILL.md` is required. Obtain an explicit **Guided** or **Flexible** selection before creating content, unless the user has already explicitly selected a mode for this task. Never infer or silently select a mode. Read the corresponding reference before content creation. Existing-scene revisions also follow the skill; do not silently switch modes.
 

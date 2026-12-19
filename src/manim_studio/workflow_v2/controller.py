@@ -3,14 +3,15 @@ from __future__ import annotations
 
 from copy import deepcopy
 from contextlib import nullcontext
+import ast
 from pathlib import Path
 
 from manim_studio.agents import CodexRunner, ExecutionPolicy, RunRequest
 from manim_studio.agents.contracts import RunnerError, TERMINAL
 from manim_studio.agents.store import RunStore, digest, now, read_json, safe_id, write_json
 from .artifacts import ApprovalView, ArtifactRepository
-from .context import ContextBuilder, ContextSelection
-from .contracts import (FEEDBACK, ROLE_KIND, WorkflowError, has_blockers, output_schema,
+from .context import ContextBuilder, ContextSelection, source_snapshot
+from .contracts import (FEEDBACK, ROLE_KIND, WorkflowError, has_blockers, output_schema, role_contract, semantic,
                         validate, validate_output)
 from .production import ProductionAdapter
 from .role_skills import binding
@@ -19,6 +20,7 @@ from .revisions import RevisionController, CASE_ACTIONS, record_event
 from .dependencies import compare, closure, design_payload
 from . import telemetry
 from . import delivery
+from . import registration
 
 STAGES = ("intent", "design", "production")
 ROLES = {"intent": "director", "design": "designer", "production": "creator"}
@@ -39,7 +41,7 @@ class WorkflowController(RevisionController):
     def adapter(self, state):
         return self.production or ProductionAdapter(state["project_root"], state["catalog_path"])
 
-    def start(self, project, *, model, command_id, reasoning="medium"):
+    def start(self, project, *, model, command_id, reasoning="medium", contract_set="legacy-v1"):
         safe_id(command_id)
         if project.get("mode") not in {"guided", "flexible"}:
             raise WorkflowError("mode_required", "Select Guided or Flexible explicitly")
@@ -47,8 +49,15 @@ class WorkflowController(RevisionController):
         policy.validate()
         project = deepcopy(project)
         project["root"] = str(Path(project["root"]).resolve())
+        if contract_set not in {"legacy-v1", "specialization-v1"}:
+            raise WorkflowError("unsupported_version", "Unknown workflow contract set")
+        specialized = contract_set == "specialization-v1"
+        semantic("project", project, 2 if specialized else 1)
         workflow_id = "w-" + digest({"root": project["root"], "command_id": command_id})[:24]
-        request_hash = digest({"project": project, "policy": policy.__dict__})
+        identity = {"project": project, "policy": policy.__dict__}
+        if specialized:
+            identity["contract_set"] = contract_set
+        request_hash = digest(identity)
         with self.store.lock(workflow_id):
             path = self.store.directory(workflow_id) / "state.json"
             if path.exists():
@@ -68,8 +77,14 @@ class WorkflowController(RevisionController):
                      "research": {"enabled_by_workflow": False, "consent": "separate_existing_lifecycle"},
                      "cases": {}, "editions": {}, "events": [], "current_edition": None,
                      "reuse_attestations": {}, "rollback_plan": None, "dependency_evidence": {}}
+            if specialized:
+                state.update(schema_version=3, contract_set=contract_set,
+                             quality_acceptances={},
+                             project_kind=project["project_kind"], didactic_scope=project["didactic_scope"])
+                state["skill_bindings"] = self._bindings(state)
             repo = self.repo(state)
-            ref = repo.publish("project", "project", project, [], actor="user", role="operator", task_id="start")
+            ref = repo.publish("project", "project", project, [], actor="user", role="operator", task_id="start",
+                               payload_version=2 if specialized else 1)
             state["project_ref"] = ref
             state["approved_refs"]["project"] = ref
             self._task(state, "intent", [ref])
@@ -78,7 +93,7 @@ class WorkflowController(RevisionController):
         delivery.register(state, self.store.root)
         return self.summary(state)
 
-    def _task(self, state, stage, dependencies, scene_ref=None):
+    def _task(self, state, stage, dependencies, scene_ref=None, phase=None):
         number = len(state["tasks"]) + 1
         task_id = f"{stage}-{number}"
         task = {"task_id": task_id, "stage": stage, "role": ROLES[stage], "state": "READY",
@@ -86,13 +101,17 @@ class WorkflowController(RevisionController):
                 "scene_ref": scene_ref, "attempts": [], "thread_ref": None, "proposed": [],
                 "feedback": [], "answers": [], "context_requests": [], "previous_proposal": None,
                 "production": None, "error": None}
+        if state.get("contract_set") == "specialization-v1":
+            task["phase"] = phase or {"intent": "intent", "design": "didactic" if state["didactic_scope"] == "lesson" else "visual",
+                             "production": "production"}[stage]
         state["tasks"][task_id] = task
         state["stages"][stage]["tasks"].append(task_id)
         state["stages"][stage]["status"] = "WORKING"
         return task
 
     def _view(self, state):
-        return ApprovalView(self.repo(state), state["approved_refs"], state["reuse_attestations"])
+        return ApprovalView(self.repo(state), state["approved_refs"], state["reuse_attestations"],
+                            state.get("quality_acceptances") if state.get("contract_set") == "specialization-v1" else None)
 
     def _current(self, state, task_id=None):
         if task_id:
@@ -105,9 +124,31 @@ class WorkflowController(RevisionController):
 
     def _deps(self, state, task):
         self._view(state).fingerprint(task["dependencies"])
-        current = binding(task["role"], state["mode"])["fingerprint"]
-        if current != state["skill_bindings"][task["role"]]:
+        current = binding(task["role"], state["mode"], **self._profile(state, task))["fingerprint"]
+        key = self._profile_key(state, task)
+        if current != state["skill_bindings"][key]:
             raise WorkflowError("skill_changed", "Pinned role skill changed; start a new workflow")
+
+    def _profile(self, state, task):
+        if state.get("contract_set") != "specialization-v1":
+            return {}
+        return {"contract_set": state["contract_set"], "phase": task["phase"],
+                "project_kind": state["project_kind"], "didactic_scope": state["didactic_scope"]}
+
+    def _output_options(self, state, task):
+        return {k: v for k, v in self._profile(state, task).items() if k in {"contract_set", "phase"}}
+
+    def _profile_key(self, state, task):
+        return f"{task['role']}/{task['phase']}" if state.get("contract_set") == "specialization-v1" else task["role"]
+
+    def _bindings(self, state):
+        if state.get("contract_set") != "specialization-v1":
+            return {r: binding(r, state["mode"])["fingerprint"] for r in ROLE_KIND}
+        profiles = [("director", "intent"), ("designer", "visual"), ("creator", "production")]
+        if state["didactic_scope"] == "lesson":
+            profiles.append(("designer", "didactic"))
+        return {f"{r}/{p}": binding(r, state["mode"], **self._profile(state, {"phase": p}))["fingerprint"]
+                for r, p in profiles}
 
     def _invalidate(self, state, stage):
         # Coarse bundle invalidation is deliberate in v1. Preserve history, block its reuse.
@@ -133,6 +174,10 @@ class WorkflowController(RevisionController):
                    "WAITING_CONTEXT": ["supply-context"], "FAILED": ["retry", "continue-task"],
                    "INTERRUPTED": ["retry", "continue-task"], "BLOCKED": ["advance"],
                    "APPROVED": ["revise"]}.get(task["state"], [])[:]
+        if task.get("phase") == "didactic" and task["proposed"] and "approve" in actions:
+            plan = self.repo(state).get(task["proposed"][0])["payload"]
+            if plan["gate"]["status"] != "READY":
+                actions.remove("approve")
         if task["role"] == "creator" and task["state"] == "REVIEW_REQUIRED":
             if not task["production"] or not task["production"].get("preview"):
                 actions.remove("approve")
@@ -266,6 +311,82 @@ class WorkflowController(RevisionController):
             return
         if lifecycle != "ACTIVE":
             raise WorkflowError("invalid_transition", f"{action} not allowed while {lifecycle}")
+        if action == "start-production":
+            if state.get("contract_set") != "specialization-v1":
+                raise WorkflowError("invalid_transition", "Explicit production setup applies to specialization workflows")
+            self._idle(state)
+            if state["stages"]["design"]["status"] != "APPROVED" or state["stages"]["production"]["tasks"]:
+                raise WorkflowError("invalid_transition", "Approve Design and start production only once")
+            repo = self.repo(state)
+            design_ref = next(r for r in state["stages"]["design"]["approved"] if repo.get(r)["kind"] == "design")
+            record = state.get("registrations", {}).get(digest(design_ref))
+            if not record:
+                raise WorkflowError("approval_required", "Register the approved Design before production")
+            style = next(r for r in repo.get(design_ref)["dependencies"] if repo.get(r)["kind"] == "style")
+            groups = {}
+            for ref in record["scene_refs"].values():
+                spec = self._view(state).require(ref)["payload"]
+                source_snapshot(state["project_root"], spec["source_path"], spec["base_checksum"])
+                groups.setdefault(spec["source_path"], []).append(ref)
+            for refs in groups.values():
+                task = self._task(state, "production", [state["project_ref"], *state["stages"]["intent"]["approved"], design_ref, style, *refs], scene_ref=refs[0])
+                task.update(scene_ids=[repo.get(r)["payload"]["scene_id"] for r in refs], coupled_scene_refs=refs)
+            record_event(state, "production.prepared", actor="orchestrator", task_ids=state["stages"]["production"]["tasks"])
+            return
+        if action == "revise-diagnostic":
+            self._idle(state)
+            task = self._current(state, args.get("task_id"))
+            if not task or task["role"] != "creator" or not task["proposed"]:
+                raise WorkflowError("invalid_task", "Select a Creator candidate for diagnostic revision")
+            if any(c["state"] not in {"RESOLVED", "CANCELLED", "SUPERSEDED"} and c["task_ids"] and
+                   task["task_id"] not in c["task_ids"] for c in state["cases"].values()):
+                raise WorkflowError("revision_conflict", "Resolve the active revision before changing another scope")
+            diagnostic = args.get("diagnostic")
+            if not isinstance(diagnostic, dict) or set(diagnostic) != {"criterion_id", "message", "evidence_ref"} or not all(isinstance(v, str) and v for v in diagnostic.values()):
+                raise WorkflowError("invalid_contract", "Provide criterion_id, message and evidence_ref")
+            case_id = "diagnostic-" + digest([command_id, task["task_id"]])[:24]
+            case = {"case_id": case_id, "state": "WORKING", "feedback": [], "diagnostics": [deepcopy(diagnostic)],
+                    "base_edition": state["current_edition"], "route": {"stage": "production", "scene_ids": task.get("scene_ids", []), "actor": "orchestrator"},
+                    "plans": [], "task_ids": [task["task_id"]], "outcome": None, "historical": False}
+            prior_case = state["cases"].get(task.get("case_id"))
+            if prior_case and prior_case["state"] not in {"RESOLVED", "CANCELLED", "SUPERSEDED"}:
+                case_id, case = prior_case["case_id"], prior_case
+                case.setdefault("diagnostics", []).append(deepcopy(diagnostic))
+                case["state"] = "WORKING"
+            # Reuse the local revision mutation without fabricating human feedback.
+            for ref in task["proposed"]:
+                state["approved_refs"].pop(ref["artifact_id"], None)
+            state["stages"]["production"]["approved"] = [r for r in state["stages"]["production"]["approved"] if r not in task["proposed"]]
+            task.update(previous_proposal=self.repo(state).get(task["proposed"][0])["payload"], proposed=[], production=None,
+                        state="READY", case_id=case_id)
+            task.setdefault("diagnostics", []).append(deepcopy(diagnostic))
+            state["cases"][case_id] = case
+            state["stages"]["production"]["status"] = "WORKING"
+            record_event(state, "diagnostic.revision", actor="orchestrator", case_id=case_id, task_id=task["task_id"], diagnostic=diagnostic)
+            return
+        if action in {"plan-registration", "register-scenes"}:
+            if state.get("contract_set") != "specialization-v1":
+                raise WorkflowError("invalid_transition", "Registration requires specialization contracts")
+            if self._active_attempts(state) or any(e["status"] not in SETTLED for e in state["effects"].values()):
+                raise WorkflowError("effect_uncertain", "Resolve pending work before registration planning")
+            if action == "plan-registration":
+                state["registration_plan"] = registration.make_plan(self, state)
+                record_event(state, "registration.planned", actor="orchestrator", plan=state["registration_plan"])
+            else:
+                plan = state.get("registration_plan")
+                if not plan or plan["plan_hash"] != args.get("plan_hash") or plan["generation"] != state["generation"]:
+                    raise WorkflowError("stale_plan", "Review and approve the exact current registration plan")
+                self._view(state).require(plan["design_ref"])
+                current = next((r for r in state["stages"]["design"]["approved"] if self.repo(state).get(r)["kind"] == "design"), None)
+                if current != plan["design_ref"]:
+                    raise WorkflowError("stale_plan", "Approved Design changed after registration planning")
+                effect_id = "register-" + digest([state["workflow_id"], command_id])[:24]
+                design_task = next(t for t in state["tasks"].values() if plan["design_ref"] in t["proposed"])
+                state["effects"][effect_id] = {"effect_id": effect_id, "kind": "register-scenes", "status": "prepared",
+                    "command_id": command_id, "task_id": design_task["task_id"], "plan": deepcopy(plan)}
+                state["approvals"].append({"actor": "user", "kind": "registration", "plan_hash": plan["plan_hash"],
+                                           "command_id": command_id, "refs": [plan["design_ref"]], "timestamp": now()})
+            return
         if action == "recover-effect":
             effect = state["effects"].get(args.get("effect_id"))
             if not effect or effect["status"] in SETTLED:
@@ -276,6 +397,8 @@ class WorkflowController(RevisionController):
             effect = state["effects"].get(args.get("effect_id"))
             if not effect or effect["kind"] == "dispatch" or effect["status"] in SETTLED:
                 raise WorkflowError("invalid_transition", "Select an unsettled project effect")
+            if effect["kind"] == "register-scenes":
+                raise WorkflowError("effect_uncertain", "Registration may have reserved ownership or written files; recover the effect explicitly")
             effect["status"] = "abandoned"
             task = state["tasks"][effect["task_id"]]
             task.update(state="REVIEW_REQUIRED", production=None)
@@ -288,6 +411,22 @@ class WorkflowController(RevisionController):
                 raise WorkflowError("invalid_transition", "All stages and effects must be complete")
             state["lifecycle"] = "COMPLETED"
             return
+        if action == "set-timeout":
+            self._idle(state)
+            value = args.get("timeout_seconds")
+            if type(value) not in (int, float) or not 0 < value <= 3600:
+                raise WorkflowError("invalid_policy", "Timeout must be a number in (0, 3600]")
+            candidate = {**state["policy"], "timeout_seconds": value}
+            ExecutionPolicy(**candidate).validate()
+            previous = state["policy"]["timeout_seconds"]
+            previous_policy_hash = digest(state["policy"])
+            state["policy"] = candidate
+            for item in state["tasks"].values():
+                item["thread_ref"] = None
+            record_event(state, "policy.timeout_changed", actor="user", previous=previous,
+                         timeout_seconds=value, previous_policy_hash=previous_policy_hash,
+                         policy_hash=digest(candidate))
+            return
         if action == "set-mode":
             mode = args.get("mode")
             if mode not in {"guided", "flexible"}:
@@ -297,10 +436,19 @@ class WorkflowController(RevisionController):
             if any(e["status"] not in SETTLED for e in state["effects"].values()):
                 raise WorkflowError("effect_uncertain", "Resolve project effects before changing mode")
             state["mode"] = mode
-            state["skill_bindings"] = {r: binding(r, mode)["fingerprint"] for r in ROLE_KIND}
+            state["skill_bindings"] = self._bindings(state)
             # Existing project provenance remains immutable; execution mode is explicit in packet.
             for t in state["tasks"].values():
                 t["thread_ref"] = None
+            if state.get("contract_set") == "specialization-v1" and mode == "guided":
+                for tid in list(state["stages"]["design"]["tasks"]):
+                    candidate = state["tasks"][tid]
+                    if candidate.get("phase") == "didactic" and candidate["state"] == "APPROVED" and not any(
+                            candidate["proposed"] == a["refs"] for a in state["approvals"]):
+                        self._invalidate(state, "design")
+                        candidate["state"] = "REVIEW_REQUIRED"
+                        state["stages"]["design"].update(tasks=[tid], proposed=list(candidate["proposed"]), status="REVIEW_REQUIRED")
+                        break
             return
         if task is None:
             raise WorkflowError("invalid_transition", "No task available")
@@ -315,6 +463,13 @@ class WorkflowController(RevisionController):
         if action in {"retry", "continue-task"}:
             if task["state"] not in {"FAILED", "INTERRUPTED"}:
                 raise WorkflowError("invalid_transition", "Only failed/interrupted tasks can be retried")
+            if state.get("contract_set") == "specialization-v1" and task.get("error"):
+                diagnostic = {"criterion_id": task["error"]["code"],
+                              "message": task["error"].get("message", task["error"]["code"])[:6000],
+                              "evidence_ref": "run:" + str(task["attempts"][-1].get("run_id"))}
+                if diagnostic not in task.get("diagnostics", []):
+                    task.setdefault("diagnostics", []).append(diagnostic)
+                    record_event(state, "diagnostic.recorded", actor="service", task_id=task["task_id"], diagnostic=diagnostic)
             if action == "retry":
                 task["thread_ref"] = None
             elif not task["thread_ref"]:
@@ -328,6 +483,11 @@ class WorkflowController(RevisionController):
                     and isinstance(a["answer"], str) and a["answer"] for a in answers):
                 raise WorkflowError("invalid_contract", "Provide answers as [{id, answer}]")
             required = {q["id"] for q in task["context_requests"] if q["blocking"]}
+            if state.get("contract_set") == "specialization-v1":
+                ids = [a.get("id") for a in answers]
+                known = {q["id"] for q in task["context_requests"]}
+                if any(not isinstance(i, str) for i in ids) or len(ids) != len(set(ids)) or not set(ids) <= known:
+                    raise WorkflowError("invalid_contract", "Context answers must uniquely address current request IDs")
             if not required <= {a["id"] for a in answers}:
                 raise WorkflowError("context_required", "Missing blocking answers")
             task["answers"].extend(answers)
@@ -357,6 +517,20 @@ class WorkflowController(RevisionController):
                                                         if r not in task["proposed"]]
                 for attempt in task["attempts"]:
                     attempt["superseded"] = True
+            elif task.get("phase") in {"didactic", "visual"}:
+                # Keep the accepted didactic dependency when revising only visual design.
+                previous_refs = list(state["stages"][stage]["approved"])
+                old_tasks = list(state["stages"][stage]["tasks"])
+                self._invalidate(state, stage)
+                for dep in dependencies:
+                    if dep in previous_refs:
+                        state["approved_refs"][dep["artifact_id"]] = dep
+                        state["stages"][stage]["approved"].append(dep)
+                retained = [tid for tid in old_tasks if tid != task["task_id"] and
+                            any(r in dependencies for r in state["tasks"][tid]["proposed"])]
+                for tid in retained:
+                    state["tasks"][tid]["state"] = "APPROVED"
+                state["stages"][stage]["tasks"] = [*retained, task["task_id"]]
             else:
                 self._invalidate(state, stage)
                 state["stages"][stage]["tasks"] = [task["task_id"]]
@@ -382,17 +556,23 @@ class WorkflowController(RevisionController):
                 if source["path"] != scene["source_path"]:
                     raise WorkflowError("source_stale", "Scene source differs from registered target")
                 sources = [{"path": source["path"], "sha256": source["sha256"]}]
-                for path, sha in state["dependency_evidence"].get(scene["scene_id"], {}).items():
-                    if path in scene["code_references"] and path != source["path"]:
-                        sources.append({"path": path, "sha256": sha})
+                specs = [self.repo(state).get(r)["payload"] for r in task.get("coupled_scene_refs", [task["scene_ref"]])]
+                selected = {source["path"]: source["sha256"]}
+                for spec in specs:
+                    for path, sha in state["dependency_evidence"].get(spec["scene_id"], {}).items():
+                        if path in spec["code_references"]:
+                            if path in selected and selected[path] != sha:
+                                raise WorkflowError("source_stale", "Coupled scenes disagree about a selected code checksum")
+                            selected[path] = sha
+                sources = [{"path": path, "sha256": sha} for path, sha in selected.items()]
             context = ContextBuilder(self.repo(state), state["project_root"], self.budget_bytes).build(
                 ContextSelection(task["task_id"], task["role"], state["mode"], task["dependencies"],
                                  sources=sources, local_working={"feedback": task["feedback"],
                                  "answers": task["answers"], "previous_proposal": task["previous_proposal"],
-                                 "mode": state["mode"]}), self._view(state))
+                                 "mode": state["mode"], **({"diagnostics": task.get("diagnostics", [])} if state.get("contract_set") == "specialization-v1" else {})}, **self._profile(state, task)), self._view(state))
             request_id = f"{state['workflow_id']}-{task['task_id']}-{len(task['attempts']) + 1}"
             request = RunRequest(state["project_id"], task["task_id"], task["role"], context["text"],
-                                 output_schema(task["role"]), ExecutionPolicy(**state["policy"]), request_id)
+                                 output_schema(task["role"], **self._output_options(state, task)), ExecutionPolicy(**state["policy"]), request_id)
             packet_dir = self.store.directory(state["workflow_id"]) / "packets" / request_id
             write_json(packet_dir / "packet.json", context)
             effect = {"effect_id": request_id, "kind": "dispatch", "command_id": command_id,
@@ -410,7 +590,7 @@ class WorkflowController(RevisionController):
                 raise WorkflowError("invalid_transition", "Cannot import while task is active")
             result = {"outcome": "proposal", "proposal": args.get("payload"), "context_requests": []}
             task["production"] = None
-            self._import(state, task, validate_output(task["role"], result), actor="user")
+            self._import(state, task, validate_output(task["role"], result, **self._output_options(state, task)), actor="user")
         elif action == "preview":
             if task["role"] != "creator" or task["state"] != "REVIEW_REQUIRED":
                 raise WorkflowError("invalid_transition", "Preview needs a Creator proposal")
@@ -464,7 +644,30 @@ class WorkflowController(RevisionController):
         provenance = {"actor": actor, "role": task["role"], "task_id": task["task_id"],
                       "run_id": record["run_id"] if record else None,
                       "thread_id": record.get("thread_id") if record else None, "packet_hash": packet_hash}
-        if task["role"] == "designer":
+        if task["role"] == "designer" and state.get("contract_set") == "specialization-v1":
+            intent = next(repo.get(r)["payload"] for r in task["dependencies"] if repo.get(r)["kind"] == "intent")
+            objectives = {o["id"] for o in intent["objectives"]}
+            if task["phase"] == "didactic":
+                declared = {o for s in payload["stages"] for o in s["objective_ids"]}
+                assessed = {o for t in payload["transfer"] for o in t["objective_ids"]}
+                if not (declared | assessed) <= objectives or (payload["gate"]["status"] == "READY" and assessed != objectives):
+                    raise WorkflowError("invalid_contract", "Didactic plan must assess the approved objectives without inventing new ones")
+                refs = [repo.publish(task["task_id"], "didactic_plan", payload, task["dependencies"], **provenance)]
+            else:
+                plans = [r for r in task["dependencies"] if repo.get(r)["kind"] == "didactic_plan"]
+                if state["didactic_scope"] == "lesson" and (len(plans) != 1 or payload["didactic_ref"] != plans[0]):
+                    raise WorkflowError("invalid_dependency", "Visual design must consume the exact accepted didactic plan")
+                if state["didactic_scope"] != "lesson" and (payload["didactic_ref"] is not None or not payload["didactic_exemption"]):
+                    raise WorkflowError("invalid_contract", "Nonlesson design must state the scoped didactic exemption")
+                if {c["objective_id"] for c in payload["objectives_coverage"]} != objectives:
+                    raise WorkflowError("invalid_contract", "Design must assess every approved Intent objective")
+                stages = {s["id"] for s in repo.get(plans[0])["payload"]["stages"]} if plans else set()
+                if any(not set(s["didactic_stage_ids"]) <= stages for s in payload["scenes"]):
+                    raise WorkflowError("invalid_contract", "Unknown didactic stage in logical scene")
+                style = repo.publish(f"style-{task['task_id']}", "style", payload["style"], task["dependencies"], **provenance)
+                design = repo.publish(task["task_id"], "design", payload, [*task["dependencies"], style], payload_version=2, **provenance)
+                refs = [design, style]
+        elif task["role"] == "designer":
             case = state["cases"].get(task.get("case_id"))
             if case and case.get("baseline_design"):
                 actual = compare(case["baseline_design"], payload)
@@ -502,8 +705,39 @@ class WorkflowController(RevisionController):
                 scene = repo.get(task["scene_ref"])["payload"]
                 if any(payload[k] != scene[k] for k in ("scene_id", "target", "source_path")):
                     raise WorkflowError("invalid_contract", "Candidate identity differs from scene task")
-            refs = [repo.publish(task["task_id"], ROLE_KIND[task["role"]], payload,
-                                 task["dependencies"], **provenance)]
+                if task.get("phase") == "production":
+                    baseline = source_snapshot(state["project_root"], payload["source_path"], payload["base_checksum"])
+                    try:
+                        classes = {n.name for n in ast.parse(payload["source_text"]).body if isinstance(n, ast.ClassDef)}
+                    except SyntaxError as exc:
+                        raise WorkflowError("invalid_python", str(exc)) from exc
+                    expected = {repo.get(r)["payload"]["class_name"] for r in task.get("coupled_scene_refs", [task["scene_ref"]])}
+                    if not expected <= classes:
+                        raise WorkflowError("invalid_contract", "Creator must preserve all registered group classes")
+                    previous_tree = ast.parse(baseline["text"].lstrip('\ufeff'))
+                    proposed_tree = ast.parse(payload["source_text"])
+                    protected = [n for n in previous_tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.name not in expected]
+                    proposed_nodes = {n.name: n for n in proposed_tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))}
+                    if any(n.name not in proposed_nodes or ast.dump(n, include_attributes=False) != ast.dump(proposed_nodes[n.name], include_attributes=False) for n in protected):
+                        raise WorkflowError("edit_scope_denied", "Escalate changes to unrelated classes or shared helper functions")
+            kind, version = role_contract(task["role"], **self._output_options(state, task))
+            if version == 2 and kind == "intent":
+                project = repo.get(state["project_ref"])["payload"]
+                if not set(project["constraints"]) <= set(payload["constraints"]):
+                    raise WorkflowError("invalid_contract", "Intent must preserve explicit project constraints verbatim")
+                prior = task.get("previous_proposal")
+                if prior:
+                    decisions = {d["id"]: d for d in payload["decisions"]}
+                    for old in prior["decisions"]:
+                        if old["status"] not in {"established", "accepted", "delegated", "superseded"}:
+                            continue
+                        new = decisions.get(old["id"])
+                        if not new or any(new[k] != old[k] for k in ("value", "source", "evidence")):
+                            raise WorkflowError("invalid_contract", "Revised Intent must preserve sourced decision history")
+                        if new["status"] != old["status"] and new["status"] != "superseded":
+                            raise WorkflowError("invalid_contract", "Settled decisions cannot silently become tentative")
+            refs = [repo.publish(task["task_id"], kind, payload,
+                                 task["dependencies"], payload_version=version, **provenance)]
         task.update(state="REVIEW_REQUIRED", proposed=refs, context_requests=[], error=None)
         capture = state["research"].get("permit")
         if capture:
@@ -516,8 +750,42 @@ class WorkflowController(RevisionController):
                      case_id=task.get("case_id"), refs=refs)
         stage = state["stages"][task["stage"]]
         stage.update(status="REVIEW_REQUIRED", proposed=refs)
+        if task.get("phase") == "didactic" and state["mode"] == "flexible" and payload["gate"]["status"] == "READY" and not has_blockers(payload):
+            self._accept_didactic(state, task)
+
+    def _accept_didactic(self, state, task):
+        ref = task["proposed"][0]
+        plan = self.repo(state).get(ref)
+        if plan["payload"]["gate"]["status"] != "READY" or has_blockers(plan["payload"]):
+            raise WorkflowError("quality_gate_failed", "A nonblocking READY didactic plan is required")
+        receipt = {"ref": deepcopy(ref), "kind": "didactic_quality", "actor": "orchestrator",
+                   "dependencies": deepcopy(task["dependencies"]), "task_id": task["task_id"]}
+        receipt["proof_hash"] = digest(receipt)
+        state.setdefault("quality_acceptances", {})[digest(ref)] = receipt
+        state["approved_refs"][ref["artifact_id"]] = ref
+        task["state"] = "APPROVED"
+        stage = state["stages"]["design"]
+        stage["approved"].append(ref)
+        stage.update(status="WORKING", proposed=[])
+        self._task(state, "design", [*task["dependencies"], ref], phase="visual")
+        record_event(state, "didactic.accepted", actor="orchestrator", task_id=task["task_id"], ref=ref,
+                     acceptance_kind="quality", human_approval=state["mode"] == "guided")
 
     def _approve(self, state, task):
+        if task.get("phase") == "didactic":
+            self._accept_didactic(state, task)
+            return
+        if task.get("phase") == "visual":
+            for ref in task["proposed"]:
+                state["approved_refs"][ref["artifact_id"]] = ref
+            task["state"] = "APPROVED"
+            stage = state["stages"]["design"]
+            stage["approved"].extend(task["proposed"])
+            stage.update(status="APPROVED", proposed=[])
+            state["cursor"] = "production"
+            self._edition(state)
+            record_event(state, "approval.applied", actor="user", task_id=task["task_id"], refs=task["proposed"])
+            return
         task["state"] = "APPROVED"
         if task["role"] == "creator" and state["research"].get("permit"):
             for ref in task["proposed"]:
@@ -546,7 +814,7 @@ class WorkflowController(RevisionController):
                 case = state["cases"][task["case_id"]]
                 state["stages"]["design"]["tasks"] = [next_task["task_id"]]
                 next_task.update(case_id=task["case_id"], feedback=deepcopy(case["feedback"]),
-                                 previous_proposal=case.get("baseline_design"))
+                                 previous_proposal=None if state.get("contract_set") == "specialization-v1" else case.get("baseline_design"))
                 case["task_ids"].append(next_task["task_id"])
         elif task["stage"] == "design":
             state["cursor"] = "production"
@@ -633,6 +901,60 @@ class WorkflowController(RevisionController):
             if effect["command_id"] != command_id or effect["status"] in SETTLED:
                 continue
             task = state["tasks"][effect["task_id"]]
+            if effect["kind"] == "register-scenes":
+                if state["lifecycle"] != "ACTIVE":
+                    continue
+                try:
+                    result = registration.apply_plan(self, state, effect)
+                    with self.store.lock(workflow_id):
+                        latest = self.store.load(workflow_id)
+                        repo = self.repo(latest)
+                        design = self._view(latest).require(result["design_ref"])
+                        style = next(r for r in design["dependencies"] if repo.get(r)["kind"] == "style")
+                        by_scene = {}
+                        rows = {r["logical_scene_id"]: r for r in result["registrations"]}
+                        for scene in design["payload"]["scenes"]:
+                            row = rows[scene["scene_id"]]
+                            payload = {k: deepcopy(v) for k, v in scene.items() if k != "registration_hint"}
+                            payload.update(logical_scene_id=scene["scene_id"], design_ref=result["design_ref"],
+                                registration_effect_id=effect["effect_id"], base_checksum=row["base_checksum"],
+                                target=row["target"], source_path=row["source_path"], class_name=row["class_name"])
+                            deps = [result["design_ref"], style, *[by_scene[d] for d in scene["continuity"]["depends_on_scenes"]]]
+                            artifact_id = "scene-" + digest([effect["effect_id"], scene["scene_id"]])[:24]
+                            # A crash may leave an immutable orphan artifact: reuse its exact bytes.
+                            candidate = repo.root / artifact_id / "1" / "artifact.json"
+                            if candidate.exists():
+                                saved = read_json(candidate)
+                                ref = {k: saved[k] for k in ("artifact_id", "revision", "payload_hash")}
+                                stored = repo.get(ref)
+                                if stored["payload"] != payload or stored["dependencies"] != deps:
+                                    raise WorkflowError("effect_uncertain", "Orphan scene specification differs from the approved plan")
+                            else:
+                                ref = repo.publish(artifact_id, "scene_task", payload, deps, payload_version=2,
+                                                   actor="user", role="operator", task_id=task["task_id"])
+                            by_scene[scene["scene_id"]] = ref
+                            latest["approved_refs"][ref["artifact_id"]] = ref
+                            if latest["research"].get("permit"):
+                                latest["research"].setdefault("captured_refs", {})[digest(ref)] = latest["research"]["permit"]["epoch"]
+                            if ref not in latest["stages"]["design"]["approved"]:
+                                latest["stages"]["design"]["approved"].append(ref)
+                        latest.setdefault("registrations", {})[digest(result["design_ref"])] = {**result, "scene_refs": by_scene,
+                                                                                             "effect_id": effect["effect_id"]}
+                        latest["effects"][effect["effect_id"]].update(status="applied", result={**result, "scene_refs": by_scene})
+                        latest["registration_plan"] = None
+                        latest["last_error"] = None
+                        self._edition(latest)
+                        edition = latest["editions"][latest["current_edition"]]
+                        expected_catalog = next(f["after"] for f in effect["plan"]["files"] if f["path"] == latest["catalog_path"])
+                        if edition["assets"].get(latest["catalog_path"]) != expected_catalog:
+                            raise WorkflowError("effect_uncertain", "Catalog changed before registration metadata commit")
+                        record_event(latest, "scenes.registered", actor="orchestrator", effect_id=effect["effect_id"],
+                                     design_ref=result["design_ref"], scene_refs=by_scene, registration=result)
+                        latest["generation"] += 1
+                        self.store.save(latest)
+                except Exception as exc:
+                    self._effect_error(workflow_id, effect["effect_id"], exc, terminal=False)
+                continue
             if effect["kind"] == "restore-asset":
                 try:
                     from .production import restore_asset
@@ -724,7 +1046,13 @@ class WorkflowController(RevisionController):
                                 latest["effects"][effect["effect_id"]]["creation_started"] = True
                                 self.store.save(latest)
                             candidate = self.repo(state).get(effect["candidate_ref"])["payload"]
-                            proposal = adapter.prepare(candidate, effect["effect_id"])
+                            if len(task.get("coupled_scene_refs", [])) > 1:
+                                if not hasattr(adapter, "prepare_group"):
+                                    raise WorkflowError("capability_missing", "Adapter must support draft previews for every coupled target")
+                                targets = [self.repo(state).get(r)["payload"]["target"] for r in task["coupled_scene_refs"]]
+                                proposal = adapter.prepare_group(candidate, effect["effect_id"], targets)
+                            else:
+                                proposal = adapter.prepare(candidate, effect["effect_id"])
                             with self.store.lock(workflow_id):
                                 latest = self.store.load(workflow_id)
                                 latest["effects"][effect["effect_id"]]["proposal"] = proposal
@@ -766,6 +1094,13 @@ class WorkflowController(RevisionController):
             effect["status"] = "uncertain" if terminal else "prepared"
             effect["calling"] = False
             state["last_error"] = error
+            task = state["tasks"].get(effect["task_id"])
+            if (task and task.get("phase") == "production" and effect["kind"] == "preview" and
+                    error["code"] in {"render_failed", "validation_failed", "invalid_python", "source_stale"}):
+                effect["status"] = "abandoned"  # failed preview, never an uncertain canonical apply
+                diagnostic = {"criterion_id": error["code"], "message": error["message"], "evidence_ref": "effect:" + effect_id}
+                task.setdefault("diagnostics", []).append(diagnostic)
+                record_event(state, "diagnostic.recorded", actor="service", task_id=task["task_id"], diagnostic=diagnostic)
             record_event(state, "effect.failed", effect_id=effect_id, effect_kind=effect["kind"], error=error)
             state["generation"] += 1
             self.store.save(state)
@@ -843,7 +1178,7 @@ class WorkflowController(RevisionController):
                     result = read_json(Path(attempt["directory"]) / "result.json")
                     if digest(result) != record.get("result_hash"):
                         raise WorkflowError("artifact_mismatch", "Runner result checksum changed")
-                    validate_output(task["role"], result)
+                    validate_output(task["role"], result, **self._output_options(state, task))
                     effect = state["effects"][attempt["effect_id"]]
                     saved_permit = state["research"].get("permit")
                     if saved_permit and effect.get("capture_epoch") != saved_permit["epoch"]:
@@ -855,6 +1190,11 @@ class WorkflowController(RevisionController):
                 except Exception as exc:
                     task.update(state="FAILED", error={"code": getattr(exc, "code", "invalid_output"),
                                                        "message": str(exc)})
+                    if state.get("contract_set") == "specialization-v1":
+                        diagnostic = {"criterion_id": task["error"]["code"], "message": str(exc)[:6000],
+                                      "evidence_ref": "run:" + str(attempt["run_id"])}
+                        task.setdefault("diagnostics", []).append(diagnostic)
+                        record_event(state, "diagnostic.recorded", actor="service", task_id=task["task_id"], diagnostic=diagnostic)
                     state["stages"][task["stage"]]["status"] = "BLOCKED"
             if state["lifecycle"] == "CANCELLING":
                 for task, attempt in self._active_attempts(state):
@@ -891,6 +1231,8 @@ class WorkflowController(RevisionController):
                 allowed.append("finish")
             if any(e["status"] not in SETTLED for e in state["effects"].values()):
                 allowed.extend(["recover-effect", "abandon-effect"])
+            if not self._active_attempts(state) and all(e["status"] in SETTLED for e in state["effects"].values()):
+                allowed.append("set-timeout")
         elif lifecycle == "PAUSED":
             allowed = ["resume", "cancel"]
         next_action = next((x for x in allowed if x not in {"pause", "cancel"}), "wait" if lifecycle == "ACTIVE" else lifecycle.lower())
@@ -918,7 +1260,7 @@ class WorkflowController(RevisionController):
         if task_summary:
             preview = task_summary.get("production", {}).get("preview") if task_summary.get("production") else None
             task_summary["preview_hash"] = digest(preview) if preview else None
-        return {"workflow_id": state["workflow_id"], "generation": state["generation"],
+        result = {"workflow_id": state["workflow_id"], "generation": state["generation"],
                 "cases": deepcopy(state["cases"]), "current_edition": state["current_edition"],
                 "editions": [{k: v for k, v in e.items() if k not in {"selection", "sources", "assembly"}}
                              for e in state["editions"].values()], "rollback_plan": state["rollback_plan"],
@@ -929,3 +1271,23 @@ class WorkflowController(RevisionController):
                 "effects": {k: {field: deepcopy(value) for field, value in effect.items() if field != "request"}
                             for k, effect in state["effects"].items()},
                 "state_path": str(self.store.directory(state["workflow_id"]) / "state.json")}
+        if state.get("contract_set") == "specialization-v1":
+            result["contract_set"] = state["contract_set"]
+            if state["cursor"] == "production":
+                design_ref = next((r for r in state["stages"]["design"]["approved"] if self.repo(state).get(r)["kind"] == "design"), None)
+                registered = state.get("registrations", {}).get(digest(design_ref)) if design_ref else None
+                if not state["stages"]["production"]["tasks"]:
+                    result["capability_blocker"] = {"code": "setup_required", "phase": "production",
+                        "message": "Start scene-scoped production" if registered else "Review and approve the scene registration plan"}
+                if lifecycle == "ACTIVE" and not open_case:
+                    pending = any(e["kind"] == "register-scenes" and e["status"] not in SETTLED for e in state["effects"].values())
+                    plan = state.get("registration_plan")
+                    result["next_action"] = ("recover-effect" if pending else result["next_action"] if state["stages"]["production"]["tasks"] else "start-production" if registered else
+                                             "register-scenes" if plan and plan["generation"] == state["generation"] else "plan-registration")
+                    if registered and not state["stages"]["production"]["tasks"]:
+                        result["allowed_actions"].append("start-production")
+                    if not registered and not any(e["status"] not in SETTLED for e in state["effects"].values()):
+                        result["allowed_actions"].extend(["plan-registration", "register-scenes"] if state.get("registration_plan") else ["plan-registration"])
+                result["registration_plan"] = deepcopy(state.get("registration_plan"))
+                result["registration"] = deepcopy(registered)
+        return result

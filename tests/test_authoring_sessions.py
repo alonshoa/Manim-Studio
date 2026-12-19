@@ -324,7 +324,7 @@ class AuthoringSessionTests(unittest.TestCase):
             env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / 'src'),
                        PYTHONIOENCODING='cp1252', PYTHONUTF8='0')
             request = {'id': 17, 'method': 'start_session',
-                       'params': {'title': 'שיעור וקטורים', 'deck_id': 'unicode-test'}}
+                       'params': {'title': 'שיעור וקטורים', 'deck_id': 'unicode-test', 'workflow_version': 1}}
             result = subprocess.run([sys.executable, '-m', 'manim_studio.cli', 'authoring', 'rpc',
                                      '--repo-root', str(fixture.root)],
                                     input=json.dumps(request, ensure_ascii=False)+'\n',
@@ -355,6 +355,7 @@ class AuthoringSessionTests(unittest.TestCase):
                     [
                         "authoring",
                         "start",
+                        "--workflow-version", "1",
                         "--title",
                         "סרטון",
                         "--deck-id",

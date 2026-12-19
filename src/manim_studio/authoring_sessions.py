@@ -647,7 +647,17 @@ class AuthoringSessionController:
             from manim_studio.research_cli import dispatch
             return dispatch(self.repo_root, method, params)
         if method == "start_session":
-            return self.start_session(**params)
+            from .authoring_entry import start_v2, DEFAULT_WORKFLOW_VERSION
+            from .workflow_v2.contracts import WorkflowError
+            params = dict(params)
+            version = params.pop("workflow_version", DEFAULT_WORKFLOW_VERSION)
+            if type(version) is not int or version not in (1, 2):
+                raise WorkflowError("unsupported_version", "Select workflow version 1 or 2")
+            if version == 1:
+                return {**self.start_session(**params), "workflow_version": 1}
+            return start_v2(self.repo_root, project=params.get("project"), mode=params.get("mode"),
+                            model=params.get("model"), command_id=params.get("command_id"),
+                            catalog_path=str(self.catalog_path), reasoning=params.get("reasoning", "medium"))
         if method == "list_sessions":
             return self.list_sessions()
         if method == "get_status":

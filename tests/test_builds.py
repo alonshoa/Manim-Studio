@@ -4,6 +4,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from manim_studio.builds import (
@@ -13,12 +14,23 @@ from manim_studio.builds import (
     export_deck,
     inspect_build,
     render_scene,
+    render_build_id,
 )
 from manim_studio.catalog import CatalogEntry
 from manim_studio.profiles import get_profile
 
 
 class BuildServiceTests(unittest.TestCase):
+    def test_windows_staged_render_uses_id_that_keeps_movie_list_below_max_path(self):
+        root=Path('C:/repos/Manim-Studio/output/pilots/binary-search-java-stage9/project/builds/staged/_r/986c9e2b45')
+        entry=replace(manim_entry(),source_path='scenes/search_motivation.py',class_name='SearchMotivationScene')
+        first=render_build_id(root,entry,windows=True)
+        second=render_build_id(root,entry,windows=True)
+        path=root/first/'media/videos/search_motivation/480p15/partial_movie_files/SearchMotivationScene/partial_movie_file_list.txt'
+        self.assertLess(len(str(path)),250)
+        self.assertNotEqual(first,second)
+        self.assertEqual(entry.source_path,'scenes/search_motivation.py')
+
     def test_command_generation_uses_renderer_and_profile(self) -> None:
         profile = get_profile("draft")
 
