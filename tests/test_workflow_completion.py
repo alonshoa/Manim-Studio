@@ -148,6 +148,56 @@ def test_command_outbox_survives_crash_before_sync_and_rejects_failed_seal(tmp_p
     assert bridge.lookup(binding["binding_id"], event["id"])["data"] == event
 
 
+@pytest.mark.parametrize('kind', ['usage', 'run-content'])
+def test_conflicting_usage_is_retained_without_blocking_or_overwriting(tmp_path, kind):
+    h = Harness(tmp_path)
+    bind_research(h, required=False)
+    binding = h.controller.store.load(h.wid)["research"]["binding"]
+    bridge = WorkflowResearch(tmp_path)
+    permit = bridge.permit(binding["binding_id"])
+    first = bridge.observe(binding["binding_id"], "run:usage", kind,
+                           {"run_id": "run", "status": "INTERRUPTED"}, permit=permit)
+    second = bridge.observe(binding["binding_id"], "run:usage", kind,
+                            {"run_id": "run", "status": "SUCCEEDED"}, permit=permit)
+    assert first["event_id"] != second["event_id"]
+    assert bridge.lookup(binding["binding_id"], "run:usage")["data"]["status"] == "INTERRUPTED"
+    assert bridge.observe(binding["binding_id"], "run:usage", kind,
+                          second["data"], permit=permit) == second
+
+
+def test_growing_worker_output_retains_each_content_version(tmp_path):
+    h = Harness(tmp_path)
+    bind_research(h, required=False)
+    binding = h.controller.store.load(h.wid)["research"]["binding"]
+    bridge = WorkflowResearch(tmp_path)
+    empty = bridge.content(binding, "run:output", "run-content", b"", links={"run_id": "run"})
+    complete = bridge.content(binding, "run:output", "run-content", b"complete output", links={"run_id": "run"})
+    for observation, raw in ((empty, b""), (complete, b"complete output")):
+        content = observation["content"]
+        assert bridge.archive._read_content(content["sha256"], content["size"]) == raw
+    assert empty["content"]["artifact_id"] != complete["content"]["artifact_id"]
+    assert bridge.content(binding, "run:output", "run-content", b"complete output", links={"run_id": "run"}) == complete
+    with pytest.raises(Exception, match="workflow_observation_conflict"):
+        bridge.content(binding, "run:output", "source", b"other kind")
+
+
+def test_retained_usage_conflict_is_not_counted_as_known_usage(tmp_path):
+    from manim_studio.research_workflow import summarize_workflow_v2
+    h = Harness(tmp_path)
+    bind_research(h, required=False)
+    binding = h.controller.store.load(h.wid)["research"]["binding"]
+    bridge = WorkflowResearch(tmp_path)
+    permit = bridge.permit(binding["binding_id"])
+    base = {"run_id": "run", "role": "creator", "stage": "production", "usage": {"input_tokens": 10}}
+    first = bridge.observe(binding["binding_id"], "run:usage", "usage", base, permit=permit)
+    second = bridge.observe(binding["binding_id"], "run:usage", "usage", {**base, "usage": {"input_tokens": 20}}, permit=permit)
+    records = [{"payload": observation} for observation in (first, second)]
+    summary = summarize_workflow_v2(records)
+    assert summary["run_count"] == 1
+    assert summary["groups"][0]["usage"]["input_tokens"]["total"] is None
+    assert coverage(records)["usage_conflicts"] == ["run"]
+
+
 def test_purged_association_is_never_revived_by_retry(tmp_path):
     from manim_studio.research_artifacts import ResearchArtifacts
     h = Harness(tmp_path)

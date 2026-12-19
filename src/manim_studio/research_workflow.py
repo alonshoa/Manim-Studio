@@ -226,7 +226,14 @@ class WorkflowResearch:
             if prior:
                 value = json.loads(prior[0])
                 if value["fingerprint"] != fingerprint:
-                    fail("workflow_observation_conflict")
+                    if kind not in {"usage", "run-content"} or value["kind"] != kind:
+                        fail("workflow_observation_conflict")
+                    # Preserve usage conflicts and successive worker output
+                    # snapshots without overwriting the original evidence.
+                    oid = "observation-" + digest([binding_id, identity, fingerprint])
+                    prior = db.execute("SELECT payload FROM workflow_records WHERE id=?", (oid,)).fetchone()
+            if prior:
+                value = json.loads(prior[0])
                 artifact = db.execute("SELECT payload FROM research_artifacts WHERE id=?",
                                       ((value.get("content") or {}).get("artifact_id"),)).fetchone()
                 status = json.loads(artifact[0])["status"] if artifact else None
