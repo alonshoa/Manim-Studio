@@ -380,12 +380,13 @@ def test_flexible_mode_and_import_are_explicit(harness):
     assert json.loads(runner.calls[-1][0].input_packet)["global"]["manifest"]["mode"] == "flexible"
 
 
-def test_actual_staged_adapter_requires_fresh_preview_and_handles_windows_newlines(tmp_path):
+@pytest.mark.parametrize('source_newline', ['\n', '\r\n'])
+def test_actual_staged_adapter_requires_fresh_preview_and_handles_windows_newlines(tmp_path, source_newline):
     from manim_studio.workflow_v2.production import ProductionAdapter
     from tests.test_staged_edits import FakeRunner
     (tmp_path / "scenes").mkdir()
     (tmp_path / "catalog").mkdir()
-    (tmp_path / "scenes/smoke.py").write_text(BASE, encoding="utf-8", newline="\n")
+    (tmp_path / "scenes/smoke.py").write_text(BASE, encoding="utf-8", newline=source_newline)
     (tmp_path / "catalog/scenes.yaml").write_text(
         "version: 1\nscenes:\n  - deck_id: demo\n    scene_id: smoke\n    source_path: scenes/smoke.py\n"
         "    class_name: FixtureScene\n    base_scene_type: Scene\n    renderer: manim\n    language: en\n",

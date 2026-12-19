@@ -85,13 +85,14 @@ class ProductionAdapter:
             raise WorkflowError("invalid_python", "Registered class must be preserved")
         with self.lock_store.lock():
             source_snapshot(self.root, entry.source_path, base["sha256"])
-            lines = base["text"].splitlines(keepends=True)
+            normalized_base = base["text"].replace("\r\n", "\n")
+            lines = normalized_base.splitlines(keepends=True)
             if not lines:
                 raise WorkflowError("invalid_python", "Empty base source")
             proposal = staged_edits.propose_scene_patch(
                 self.root, self.catalog, self.builds, entry,
                 [{"op": "replace", "start_line": 1, "end_line": len(lines),
-                  "expected": base["text"], "text": candidate["source_text"]}],
+                  "expected": normalized_base, "text": candidate["source_text"]}],
                 rationale=f"workflow-v2 effect:{effect_id}; {candidate['summary']}")
             staged_path = staged_edits.proposal_source_path(self.root, self.builds, proposal["proposal_id"])
             if staged_path.read_text(encoding="utf-8") != candidate["source_text"].replace("\r\n", "\n"):
