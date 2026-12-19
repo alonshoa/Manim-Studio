@@ -20,6 +20,23 @@ from manim_studio.project_builder import (
 
 
 class ProjectBuilderTests(unittest.TestCase):
+    def test_creator_copy_preserves_lf_and_crlf_canonical_bytes(self):
+        import manim_studio.project_builder as builder
+        with tempfile.TemporaryDirectory() as tempdir:
+            checkout = Path(tempdir) / "checkout"
+            skill = checkout / ".agents/skills/manim-studio-creator"
+            (skill / "references").mkdir(parents=True)
+            for newline in (b"\n", b"\r\n"):
+                expected = b"# Canonical" + newline + "עברית".encode("utf-8") + newline
+                for relative in ("SKILL.md", "references/guided.md", "references/flexible.md"):
+                    (skill / relative).write_bytes(expected)
+                with patch.object(builder, "__file__", str(checkout / "src/manim_studio/project_builder.py")):
+                    destination = Path(tempdir) / ("crlf" if newline == b"\r\n" else "lf")
+                    create_project(default_options(destination, "Demo"))
+                for client in (".agents", ".claude"):
+                    for relative in ("SKILL.md", "references/guided.md", "references/flexible.md"):
+                        self.assertEqual((destination / client / "skills/manim-studio-creator" / relative).read_bytes(), expected)
+
     def test_generated_clients_receive_identical_canonical_skill_and_explicit_mode_gate(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir) / "project"
