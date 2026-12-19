@@ -191,6 +191,18 @@ def approve(h):
     return command(h, "approve", **args)
 
 
+def test_designer_receives_verified_registration_without_scene_source(harness):
+    c, runner, _, _ = harness
+    command(harness, "advance")
+    approve(harness)
+    command(harness, "advance")
+    packet = json.loads(runner.calls[-1][0].input_packet)
+    assert packet["role"] == "designer"
+    registration = next(a for a in packet["local_working"]["answers"] if a["id"] == "registered-targets")
+    assert json.loads(registration["answer"]) == [{"target": "demo/smoke", "class_name": "FixtureScene", "source_path": "scenes/smoke.py"}]
+    assert packet["local_working"]["sources"] == []
+
+
 def reach_creator(h):
     command(h, "advance")
     approve(h)
