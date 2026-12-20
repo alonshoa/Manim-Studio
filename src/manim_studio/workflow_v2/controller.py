@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from contextlib import nullcontext
 import ast
+import json
 from pathlib import Path
 
 from manim_studio.agents import CodexRunner, ExecutionPolicy, RunRequest
@@ -549,6 +550,16 @@ class WorkflowController(RevisionController):
                 raise WorkflowError("invalid_transition", "Task must be READY")
             if self._active_attempts(state):
                 raise WorkflowError("runner_busy", "Another attempt is active")
+            answers = deepcopy(task["answers"])
+            if task["role"] == "designer" and state.get("contract_set") != "specialization-v1":
+                project = self.repo(state).get(state["project_ref"])["payload"]
+                registrations = []
+                for target in project["targets"]:
+                    entry = self.adapter(state).entry(target)
+                    registrations.append({"target": target, "class_name": entry.class_name,
+                                          "source_path": entry.source_path})
+                answers.append({"id": "registered-targets", "answer":
+                    json.dumps(registrations, ensure_ascii=False)})
             sources = []
             if task["role"] == "creator":
                 scene = self.repo(state).get(task["scene_ref"])["payload"]
@@ -568,7 +579,7 @@ class WorkflowController(RevisionController):
             context = ContextBuilder(self.repo(state), state["project_root"], self.budget_bytes).build(
                 ContextSelection(task["task_id"], task["role"], state["mode"], task["dependencies"],
                                  sources=sources, local_working={"feedback": task["feedback"],
-                                 "answers": task["answers"], "previous_proposal": task["previous_proposal"],
+                                 "answers": answers, "previous_proposal": task["previous_proposal"],
                                  "mode": state["mode"], **({"diagnostics": task.get("diagnostics", [])} if state.get("contract_set") == "specialization-v1" else {})}, **self._profile(state, task)), self._view(state))
             request_id = f"{state['workflow_id']}-{task['task_id']}-{len(task['attempts']) + 1}"
             request = RunRequest(state["project_id"], task["task_id"], task["role"], context["text"],

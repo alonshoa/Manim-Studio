@@ -5,6 +5,7 @@ from manim_studio.research_artifacts import research_transition
 import difflib
 import hashlib
 import json
+import os
 import re
 import shutil
 from collections.abc import Sequence
@@ -81,6 +82,10 @@ def propose_scene_patch(
 
     proposal_id = _new_proposal_id(entry_target(entry))
     proposal_dir = _proposal_dir(root, builds_root, proposal_id)
+    slide_file = proposal_dir / WORKSPACE_DIR_NAME / "slides" / "files" / entry.class_name / ("x" * 64 + "_reversed.mp4")
+    if os.name == "nt" and len(str(slide_file)) >= 250:
+        proposal_id = "p-" + uuid4().hex[:12]
+        proposal_dir = _proposal_dir(root, builds_root, proposal_id)
     workspace_dir = proposal_dir / WORKSPACE_DIR_NAME
     _copy_workspace(root, workspace_dir)
 

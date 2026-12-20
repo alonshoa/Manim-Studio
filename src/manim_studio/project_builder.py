@@ -181,10 +181,8 @@ def _creator_files() -> tuple[tuple[Path, str], ...]:
     files = []
     for client in (".agents", ".claude"):
         for relative in ("SKILL.md", "references/guided.md", "references/flexible.md"):
-            with (root / relative).open(encoding="utf-8", newline="") as source:
-                content = source.read()
             files.append((Path(client) / "skills/manim-studio-creator" / relative,
-                          content))
+                          (root / relative).read_bytes().decode("utf-8")))
     return tuple(files)
 
 

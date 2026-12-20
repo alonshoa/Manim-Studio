@@ -6,8 +6,21 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from manim_mcp import services
+
+
+def test_windows_long_staged_paths_use_compact_proposal_ids(monkeypatch):
+    import manim_studio.staged_edits as staged
+    monkeypatch.setattr(staged, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(staged, "_new_proposal_id", lambda *_: "long-" + "x" * 180)
+    with StagedFixture() as fixture:
+        context = fixture.context()
+        proposal_id = fixture.propose_construct(context)
+        assert proposal_id.startswith("p-") and len(proposal_id) == 14
+        assert fixture.scene_text == "class DemoScene:\n    pass\n"
+        assert (fixture.root / "builds/staged" / proposal_id / "workspace/scene.py").is_file()
 
 
 class StagedEditServiceTests(unittest.TestCase):

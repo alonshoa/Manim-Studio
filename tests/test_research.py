@@ -115,12 +115,26 @@ class ResearchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.log.export(self.log.database)
 
+    def test_snapshot_omits_large_sources_without_symlink_privilege(self):
+        decks = self.root / 'decks'
+        decks.mkdir()
+        (decks / 'large.py').write_bytes(b'x' * 1_000_001)
+        self.log.begin_action(self.session, 'test', {})
+        state = self.events()[-1]['payload']['state']
+        self.assertEqual(set(state['omitted']), {'decks/large.py'})
+        self.assertEqual(state['files'], {})
+
     def test_snapshot_omissions_and_symlinks(self):
         decks = self.root / 'decks'
         decks.mkdir()
         (decks / 'large.py').write_bytes(b'x' * 1_000_001)
         (self.root / 'private.txt').write_text('private')
-        (decks / 'link.py').symlink_to(self.root / 'private.txt')
+        try:
+            (decks / 'link.py').symlink_to(self.root / 'private.txt')
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) == 1314:
+                self.skipTest('Windows symlink privilege is unavailable')
+            raise
         action = self.log.begin_action(self.session, 'test', {})
         state = self.events()[-1]['payload']['state']
         self.assertEqual(set(state['omitted']), {'decks/large.py', 'decks/link.py'})
