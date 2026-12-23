@@ -61,6 +61,7 @@ def add_parser(subparsers):
             command.add_argument("--payload-file", required=True)
         elif action == "supply-context":
             command.add_argument("--answers-file", required=True)
+            command.add_argument("--share-refs-file", help="Approved request IDs and source checksums (JSON)")
         elif action == "set-mode":
             command.add_argument("--mode", required=True, choices=("guided", "flexible"))
         elif action == "set-timeout":
@@ -113,7 +114,8 @@ def run(args):
                             raise WorkflowError("revision_target_required", "Select an explicit task in multi-scene stages")
                         parameters["task_id"] = args.task_id or ids[0]
                 for flag, key in (("refs_file", "refs"), ("feedback_file", "feedback"),
-                                  ("payload_file", "payload"), ("answers_file", "answers")):
+                                  ("payload_file", "payload"), ("answers_file", "answers"),
+                                  ("share_refs_file", "share_refs")):
                     if getattr(args, flag, None):
                         parameters[key] = json.loads(Path(getattr(args, flag)).read_text(encoding="utf-8"))
                 for key in ("preview_hash", "mode", "effect_id", "case_id", "plan_hash", "edition_id", "timeout_seconds"):

@@ -69,3 +69,48 @@ Creator מקבל את project constraints, שפה ופורמט, יעדים רל�
 בבקשת המשתמש לאמת השלמה נוספה תמיכה ב־rollback בין מהדורות הפקה בעלות אותו Design מאושר ואותו registration. שחזור מועמד ממתין ל־preview ולאישור לפני apply, משמר משימות היסטוריות, phases, קבלות איכות ומיפוי, ומחזיר מקור אחד ללא שינוי בסצנה השנייה. `_edition` מאמת checksums מתוך משימות ההפקה הפעילות, כך שמשימה היסטורית אינה מחליפה checksum של מהדורה משוחזרת.
 
 הבדיקה החדשה עברה בנפרד ובתוך רגרסיית שלב 7: **141 passed**, כולל כל 10 בדיקות Creator וה־rollback הוותיק. דוח: `.manim-studio/specialization-baseline/stage7-regression.xml`. לא נמצא כשל בתנאי המעבר התשתיתיים של שלב 6. שחזור בין Design/registration שונים, איכות חזותית ופיילוט אמיתי נשארים מחוץ לטענה זו. [שלב 7](workflow-v2-defaults-stage7-he.md) הושלם בהמשך אותה בקשה.
+
+## כרטיסי API ושיתוף מקורות בין משימות (#47)
+
+כל חבילת Creator כוללת באופן אוטומטי את `references.runtime` מההתקנה המקומית. מחלקת הבסיס והשפה נלקחות מהקטלוג של היעדים שנבחרו. לכמה יעדים באותו קובץ משותף נשלחת פעם אחת כל דוגמה רלוונטית. כרטיסי המוצר פועלים גם כשאין קובץ הרשאות, מחקר פעיל או היסטוריה קודמת. במקרה של `runtime_mismatch` יש לוודא שהותקנו גרסאות Manim ו־manim-slides של הפרויקט ושקובצי manim_kit תואמים למשאב הארוז. אין צורך לתת לסוכן גישה לעץ המקורות.
+
+### מתן הרשאה לשיתוף עזר
+
+התשובות ב־`--answers-file` נשארות במשימה. כדי לאפשר שימוש חוזר בפונקציה בין שני יעדים, שמרו את העזר בקובץ ייעודי כגון `shared/helpers.py`. צרו בפרויקט קובץ מקומי `.manim-studio/creator-references.json`. השתמשו ב־UUID חדש לכל מופע פרויקט, שאפשר לייצר באמצעות `python -c "import uuid; print(uuid.uuid4())"`. הדוגמה הבאה מניחה שקיימת בקשת `needs_context` עם `information_type=shared_helper`, מזהה `q1` ו־`scope=accent`.
+
+```json
+{
+  "instance": "e1b5ac01-7b8f-476a-b77b-0c1897a322ad",
+  "rules": {
+    "accent": {
+      "scope": "project",
+      "targets": ["demo/smoke", "demo/transfer"],
+      "path": "shared/helpers.py",
+      "selector": "accent",
+      "version": "1"
+    }
+  }
+}
+```
+
+השם `accent` במפתח הוא מזהה היכולת. השדה `selector` מציין שם פונקציה ראשית ללא decorators. אפשר לבחור גם `document` למסמך ייעודי מסוג md, txt או json, או `asset` לתיאור נכס ללא נתוני המדיה. מגבלת הקטע היא 4,096 בתים. כל היעדים במשימה מצומדת חייבים להיכלל בהרשאה. להגבלת השיתוף להרצה הנוכחית בחרו `"scope": "workflow"`.
+
+בדקו את תוכן הקובץ ואת היעדים לפני אישורו. חשבו את SHA-256 של הקובץ השלם, כולל סיומות שורות, והחליפו את הערך בדוגמה של `share.json` בתוצאה. קובץ התשובות הרגיל עדיין נדרש, לדוגמה `[{"id":"q1","answer":"Use the approved accent helper."}]`.
+
+```json
+[{"id":"q1","sha256":"REPLACE_WITH_APPROVED_FILE_SHA256"}]
+```
+
+```bash
+python -c "from pathlib import Path; import hashlib; print(hashlib.sha256(Path('shared/helpers.py').read_bytes()).hexdigest())"
+studio workflow supply-context "$WORKFLOW_ID" --command-id share-accent-1 \
+  --expected-generation "$GENERATION" --answers-file answers.json --share-refs-file share.json
+```
+
+ב־RPC הפעולה היא `workflow.command` עם `action=supply-context` והמערכים `arguments.answers` ו־`arguments.share_refs`. השארת `share_refs` מחוץ לפקודה ממשיכה את המסלול המקומי הרגיל.
+
+השיתוף דורש אותו store ואימות של פקודת המקור. הוא נשמר תחת `creator-references` שב־store בצורת מטא־נתונים בלבד. בכל בנייה החומר נקרא מחדש מתוך הפרויקט. שינוי בתוכן, במזהה המופע, במדיניות ההרצה או בקובץ ההרשאות ימנע שימוש באישור הישן כל עוד השינוי בתוקף. יש לעדכן version כאשר משתנה תלות חיצונית בעזר. להסרת הרשאה מחקו את הכלל. כדי למנוע החזרת אישור ישן אל תשחזרו את אותה גרסה בעת הוספתו מחדש. תוכן שכבר נשלח עשוי להישאר בחבילות היסטוריות. הבקר יפתח שרשור חדש אם ההרשאה הקודמת אינה תקפה עוד.
+
+### בדיקות למתחזקים
+
+אחרי שינוי ה־API יש לסקור את הדוגמאות ב־`src/manim_studio/workflow_v2/resources/runtime-api-v1.json`. השוו את שדה runtime לפלט של `runtime_identity()` במודול `workflow_v2.runtime_references`. עדכנו את הטביעות רק אחרי בדיקת התאימות. הריצו `python -m pytest -q tests/test_workflow_references.py tests/test_workflow_specialization_package.py` לבדיקת הדוגמאות, השיתוף וההתקנה מתוך wheel. מדידת `layer_bytes.references` היא בבתים ואינה אומדן של טוקנים או חיסכון בספק המודל.

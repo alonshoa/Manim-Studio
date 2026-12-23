@@ -18,10 +18,11 @@ from .production import ProductionAdapter
 from .role_skills import binding
 from .store import WorkflowStore
 from .revisions import RevisionController, CASE_ACTIONS, record_event
-from .dependencies import compare, closure, design_payload
+from .dependencies import compare, closure, design_payload, reference_proof
 from . import telemetry
 from . import delivery
-from . import registration
+from . import registration, project_references
+from .runtime_references import runtime_cards
 
 STAGES = ("intent", "design", "production")
 ROLES = {"intent": "director", "design": "designer", "production": "creator"}
@@ -247,6 +248,13 @@ class WorkflowController(RevisionController):
             else:
                 if state["generation"] != expected_generation:
                     raise WorkflowError("stale_generation", f"Expected generation {state['generation']}")
+                publications = []
+                if action == "supply-context" and "share_refs" in args:
+                    task = self._current(state, args.get("task_id"))
+                    if not task or task["state"] != "WAITING_CONTEXT" or task["role"] != "creator":
+                        raise WorkflowError("invalid_transition", "Only waiting Creators can share references")
+                    publications = project_references.prepare(
+                        self.store, state, task, self._targets(state, task), args["share_refs"], command_id)
                 self._transition(state, action, command_id, args)
                 self._record_command(state, command_id, request_hash)
                 state["commands"][command_id]["action"] = action
@@ -267,7 +275,38 @@ class WorkflowController(RevisionController):
         with self.store.lock(workflow_id):
             if digest(self.store.load(workflow_id)) != baseline:
                 raise WorkflowError("stale_generation", "Workflow changed while sealing command evidence")
-            self.store.save(state)
+            if publications:
+                project_references.publish(self.store, state, publications, command_id)
+            else:
+                self.store.save(state)
+
+    def _targets(self, state, task):
+        repo = self.repo(state)
+        return {repo.get(r)["payload"]["target"]
+                for r in task.get("coupled_scene_refs", [task["scene_ref"]])}
+
+    def _references(self, state, targets, style):
+        adapter = self.adapter(state)
+        entries = {target: adapter.entry(target) for target in targets}
+        return {"runtime": runtime_cards(entries, style),
+                "project": project_references.resolve(self.store, state, targets)}
+
+    def _current_references(self, state, task, deps=None):
+        repo = self.repo(state)
+        artifacts = (repo.get(r) for r in deps or task["dependencies"])
+        style = next(a["payload"] for a in artifacts if a["kind"] == "style")
+        return self._references(state, self._targets(state, task), style)
+
+    @staticmethod
+    def _previous_references(state, task):
+        if task["attempts"]:
+            effect = state["effects"][task["attempts"][-1]["effect_id"]]
+            return effect.get("consumption", {}).get("references")
+
+    def _check_references(self, state, task):
+        previous = self._previous_references(state, task)
+        if previous and previous != reference_proof(self._current_references(state, task)):
+            raise WorkflowError("source_stale", "Creator references changed; prepare a new proposal")
 
     def _transition(self, state, action, command_id, args):
         lifecycle = state["lifecycle"]
@@ -461,6 +500,8 @@ class WorkflowController(RevisionController):
             if action == "approve" and task["role"] == "creator" and task["state"] == "REVIEW_REQUIRED":
                 raise WorkflowError("preview_required", "Approve exact preview evidence after preview")
             raise WorkflowError("invalid_transition", f"{action} not allowed for {task['state']}")
+        if task["role"] == "creator" and action in {"approve", "preview"}:
+            self._check_references(state, task)
         if action in {"retry", "continue-task"}:
             if task["state"] not in {"FAILED", "INTERRUPTED"}:
                 raise WorkflowError("invalid_transition", "Only failed/interrupted tasks can be retried")
@@ -576,11 +617,24 @@ class WorkflowController(RevisionController):
                                 raise WorkflowError("source_stale", "Coupled scenes disagree about a selected code checksum")
                             selected[path] = sha
                 sources = [{"path": path, "sha256": sha} for path, sha in selected.items()]
-            context = ContextBuilder(self.repo(state), state["project_root"], self.budget_bytes).build(
-                ContextSelection(task["task_id"], task["role"], state["mode"], task["dependencies"],
-                                 sources=sources, local_working={"feedback": task["feedback"],
-                                 "answers": answers, "previous_proposal": task["previous_proposal"],
-                                 "mode": state["mode"], **({"diagnostics": task.get("diagnostics", [])} if state.get("contract_set") == "specialization-v1" else {})}, **self._profile(state, task)), self._view(state))
+            builder = ContextBuilder(self.repo(state), state["project_root"], self.budget_bytes,
+                                     references=lambda targets, style: self._references(state, targets, style))
+            working = {"feedback": task["feedback"], "answers": answers,
+                       "previous_proposal": task["previous_proposal"], "mode": state["mode"]}
+            if state.get("contract_set") == "specialization-v1":
+                working["diagnostics"] = task.get("diagnostics", [])
+            selection = ContextSelection(task["task_id"], task["role"], state["mode"], task["dependencies"],
+                                         sources=sources, local_working=working, **self._profile(state, task))
+            context = builder.build(selection, self._view(state))
+            if task["role"] == "creator" and task["attempts"]:
+                prior = self._previous_references(state, task)
+                current = context["manifest"]["consumption"]["references"]
+                if not prior or prior["runtime"] != current["runtime"] or any(
+                        r not in current["project"] for r in prior["project"]):
+                    # A revoked excerpt cannot be removed from the old model thread.
+                    task.update(thread_ref=None, previous_proposal=None)
+                    working["previous_proposal"] = None
+                    context = builder.build(selection, self._view(state))
             request_id = f"{state['workflow_id']}-{task['task_id']}-{len(task['attempts']) + 1}"
             request = RunRequest(state["project_id"], task["task_id"], task["role"], context["text"],
                                  output_schema(task["role"], **self._output_options(state, task)), ExecutionPolicy(**state["policy"]), request_id)
@@ -646,6 +700,15 @@ class WorkflowController(RevisionController):
             record_event(state, "revision.escalated", actor="agent", case_id=cid, questions=result["context_requests"])
             return
         if result["outcome"] == "needs_context":
+            if task["role"] == "creator" and result["context_requests"]:
+                sent = self._previous_references(state, task) or {"project": []}
+                available = project_references.resolve(self.store, state, self._targets(state, task))
+                new = {r["id"] for r in available if not any(
+                    p["fingerprint"] == digest(r) for p in sent["project"])}
+                if all(q["information_type"] == "shared_helper" and q["scope"] in new
+                       for q in result["context_requests"]):
+                    task.update(state="READY", context_requests=[])
+                    return
             task.update(state="WAITING_CONTEXT", context_requests=result["context_requests"])
             state["stages"][task["stage"]]["status"] = "WAITING_CONTEXT"
             return
@@ -864,7 +927,8 @@ class WorkflowController(RevisionController):
         if case["route"]["stage"] == "intent":
             affected.add(scene_id)
         from .dependencies import reuse_consumption
-        consumption_proof = (reuse_consumption(repo, old, [*deps[:-1], old["scene_ref"]], state["effects"])
+        consumption_proof = (reuse_consumption(repo, old, [*deps[:-1], old["scene_ref"]], state["effects"],
+                                              self._current_references(state, old, deps))
                              if old and scene_id not in affected else {"confidence": "unknown"})
         if consumption_proof["confidence"] == "unknown":
             affected.add(scene_id)
@@ -1010,6 +1074,8 @@ class WorkflowController(RevisionController):
                 request["policy"] = ExecutionPolicy(**request["policy"])
                 request = RunRequest(**request)
                 try:
+                    if task["role"] == "creator":
+                        self._check_references(state, task)
                     capture_epoch = telemetry.before_dispatch(self, state, effect)
                     with self.store.lock(workflow_id):
                         latest = self.store.load(workflow_id)
@@ -1104,6 +1170,11 @@ class WorkflowController(RevisionController):
             effect["error"] = error
             effect["status"] = "uncertain" if terminal else "prepared"
             effect["calling"] = False
+            if effect["kind"] == "dispatch" and error["code"] == "source_stale" and not effect.get("dispatch_started"):
+                effect["status"] = "abandoned"
+                failed = state["tasks"][effect["task_id"]]
+                failed["attempts"][-1]["consumed"] = True
+                failed.update(state="FAILED", error=error, thread_ref=None)
             state["last_error"] = error
             task = state["tasks"].get(effect["task_id"])
             if (task and task.get("phase") == "production" and effect["kind"] == "preview" and

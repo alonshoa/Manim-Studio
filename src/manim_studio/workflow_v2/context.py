@@ -10,6 +10,7 @@ from manim_studio.agents.store import digest
 from .artifacts import ApprovalView
 from .contracts import FEEDBACK, WorkflowError, arr, obj, payload_schema, role_contract, validate
 from .role_skills import binding
+from .runtime_references import runtime_cards
 from .dependencies import consumption, project_payload
 
 ALLOWED = {"director": {"project", "intent"},
@@ -59,7 +60,8 @@ class ContextSelection:
 
 
 class ContextBuilder:
-    def __init__(self, repository, project_root, budget_bytes=100_000):
+    def __init__(self, repository, project_root, budget_bytes=100_000, *, references=None):
+        self.references = references
         self.repository, self.project_root, self.budget_bytes = repository, Path(project_root), budget_bytes
 
     def build(self, selection: ContextSelection, approvals: ApprovalView):
@@ -136,6 +138,13 @@ class ContextBuilder:
                   "role": selection.role, "effective_mode": selection.mode, "global": skill,
                   "project": project, "task": [a for a in artifacts if a["kind"] != "project"],
                   "local_working": {"sources": sources, **selection.local_working}, "optional": []}
+        references = None
+        if selection.role == "creator":
+            targets = {a["payload"]["target"] for a in artifacts if a["kind"] == "scene_task"}
+            style = next(a["payload"] for a in artifacts if a["kind"] == "style")
+            references = (self.references(targets, style) if self.references else
+                          {"runtime": runtime_cards(dict.fromkeys(targets), style), "project": []})
+            packet.update(schema_version=2, references=references)
         if specialized:
             packet.update(contract_set=selection.contract_set, phase=selection.phase)
         if len(serialize(packet).encode("utf-8")) > self.budget_bytes:
@@ -150,10 +159,10 @@ class ContextBuilder:
         components = [{"kind": a["kind"], "ref": a["ref"], "bytes": len(serialize(a).encode("utf-8"))}
                       for a in artifacts]
         return {"text": text, "packet": packet, "manifest": {
-            "builder_version": 3 if specialized else 2, "packet_hash": digest(text), "bytes_utf8": len(text.encode("utf-8")),
-            "consumption": consumption(artifacts, sources),
+            "builder_version": 4 if references else (3 if specialized else 2), "packet_hash": digest(text), "bytes_utf8": len(text.encode("utf-8")),
+            "consumption": consumption(artifacts, sources, references),
             "layer_bytes": {k: len(serialize(packet[k]).encode("utf-8"))
-                            for k in ("global", "project", "task", "local_working", "optional")},
+                            for k in ("global", "project", "task", "local_working", "optional", "references") if k in packet},
             "components": components, "omitted": omitted, "source_count": len(sources),
             "skill_fingerprint": skill["fingerprint"], "token_estimate": None,
             "token_estimate_reason": "no_verified_tokenizer", "input_visibility": "partial",

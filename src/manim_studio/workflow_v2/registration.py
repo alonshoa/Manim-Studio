@@ -4,7 +4,7 @@ from dataclasses import asdict
 import hashlib
 import keyword
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import tempfile
 
@@ -24,7 +24,8 @@ def project_path(root, value):
     relative = Path(value)
     path = (root / relative).resolve()
     parts = (*relative.parts, *path.relative_to(root).parts) if path.is_relative_to(root) else ()
-    if relative.is_absolute() or not parts or any(p.casefold() in BLOCKED_PARTS or p.casefold().startswith('.env') for p in parts):
+    if (relative.is_absolute() or PureWindowsPath(value).anchor or not parts
+            or any(p.casefold() in BLOCKED_PARTS or p.casefold().startswith('.env') for p in parts)):
         raise WorkflowError('source_forbidden', f'Registration path must stay in public project directories: {value}')
     return path
 

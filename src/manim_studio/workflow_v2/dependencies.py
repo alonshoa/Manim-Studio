@@ -94,7 +94,13 @@ def assembly(state, repo):
             "graph": graph(design) if design else None}
 
 
-def consumption(artifacts, sources):
+def reference_proof(references):
+    return {"runtime": digest(references["runtime"]),
+            "project": [{**{k: r[k] for k in ("id", "path", "selector", "version", "sha256", "policy")},
+                         "fingerprint": digest(r)} for r in references["project"]]}
+
+
+def consumption(artifacts, sources, references=None):
     """Selectors describe only the data actually injected, never declarations
     supplied by a model. Selector names are versioned, fixed schema projections.
     """
@@ -111,9 +117,16 @@ def consumption(artifacts, sources):
                        "fingerprint": digest(payload), "confidence": "verified"})
     for item in result:
         validate(CONSUMED_SELECTOR, item)
-    return {"schema_version": 2 if any(r["selector"].startswith("creator-") for r in result) else 1, "artifacts": result,
-            "sources": [{"path": s["path"], "sha256": s["sha256"]} for s in sources],
-            "visibility": "injected-only", "filesystem_isolation": False}
+    manifest = {
+        "schema_version": 2 if any(r["selector"].startswith("creator-") for r in result) else 1,
+        "artifacts": result,
+        "sources": [{"path": s["path"], "sha256": s["sha256"]} for s in sources],
+        "visibility": "injected-only", "filesystem_isolation": False,
+    }
+
+    if references is not None:
+        manifest.update(schema_version=3, references=reference_proof(references))
+    return manifest
 
 
 def project_payload(role, kind, payload, scoped_scenes=None):
@@ -133,7 +146,7 @@ def project_payload(role, kind, payload, scoped_scenes=None):
     return payload
 
 
-def reuse_consumption(repo, task, deps, effects):
+def reuse_consumption(repo, task, deps, effects, references=None):
     """Compare actual injected upstream projections. Legacy/import-only tasks
     have no historical packet; their reuse remains explicitly conservative.
     Canonical output source hashes are checked separately by edition guards.
@@ -154,13 +167,19 @@ def reuse_consumption(repo, task, deps, effects):
                 if prior["kind"] == "scene_task":
                     artifacts.append({"ref": dependency, "kind": "continuity", "payload": {
                         "scene_id": prior["payload"]["scene_id"], "continuity": prior["payload"]["continuity"]}})
-    current = consumption(artifacts, [])
-    signature = lambda manifest: sorted((a["kind"], a["selector"], a["fingerprint"]) for a in manifest["artifacts"])
-    return {"confidence": "verified" if signature(previous) == signature(current) else "unknown",
-            "before_fingerprint": digest(signature(previous)), "after_fingerprint": digest(signature(current))}
+    current = consumption(artifacts, [], references)
+    if previous.get("references") != current.get("references"):
+        return {"confidence": "unknown", "reason": "creator_references_changed"}
+    def fingerprint(manifest):
+        selectors = sorted((a["kind"], a["selector"], a["fingerprint"]) for a in manifest["artifacts"])
+        return digest([selectors, manifest.get("references")])
+
+    before, after = fingerprint(previous), fingerprint(current)
+    return {"confidence": "verified" if before == after else "unknown",
+            "before_fingerprint": before, "after_fingerprint": after}
 
 
-def validate_consumption(manifest, artifacts, sources):
-    if manifest != consumption(artifacts, sources):
+def validate_consumption(manifest, artifacts, sources, references=None):
+    if manifest != consumption(artifacts, sources, references):
         raise WorkflowError("consumption_mismatch", "Consumption selectors do not match the injected packet")
     return manifest

@@ -32,6 +32,10 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from manim_studio.workflow_v2 import role_skills
 assert Path(role_skills.__file__).is_relative_to(Path(sys.argv[1]))
+from manim_studio.workflow_v2.runtime_references import runtime_cards
+from types import SimpleNamespace
+cards = runtime_cards({"new": SimpleNamespace(base_scene_type="StudioSlide", language="en")}, {})
+assert [card["id"] for card in cards["cards"]] == ["core", "studio"]
 for role, phase in [('director','intent'), ('designer','didactic'), ('designer','visual'), ('creator','production')]:
     for mode in ['guided','flexible']:
         b = role_skills.binding(role, mode, contract_set='specialization-v1', phase=phase,

@@ -271,8 +271,8 @@ def test_creator_specialized_packet_has_only_selected_source(repository, tmp_pat
     selected = selection("creator", "production", [refs[n] for n in ["project", "intent", "design", "style"]] + [ref],
                          sources=[{"path": snapshot["path"], "sha256": snapshot["sha256"]}])
     built = ContextBuilder(repo, tmp_path).build(selected, view)
-    assert built["manifest"]["consumption"]["schema_version"] == 2
-    assert built["manifest"]["builder_version"] == 3
+    assert built["manifest"]["consumption"]["schema_version"] == 3
+    assert built["manifest"]["builder_version"] == 4
     packet = built["packet"]
     assert packet["local_working"]["sources"] == [snapshot]
     assert {a["kind"] for a in packet["task"]} == {"intent", "design", "style", "scene_task"}
